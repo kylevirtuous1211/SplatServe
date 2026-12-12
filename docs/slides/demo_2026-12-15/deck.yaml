@@ -1,0 +1,102 @@
+# Demo deck for 2026-12-15, in the deck-style house style. Build from this directory (see figures.py):
+#   uv run figures.py
+#   uv run ~/.claude/skills/deck-style/scripts/deckgen.py deck.yaml -o splatserve-demo.pptx
+# Slides carry no LOG entry IDs; the notes name the entry behind every number.
+slides:
+  - layout: title
+    title: "SplatServe: many live users, one GPU"
+    b1:
+      - Virtualization final project
+      - Demo, 2026-12-15
+    notes: >-
+      One server, one GPU, many people streaming live video and getting their own 3D scene back.
+      About 10 minutes: four slides, a live demo, three slides, a second live demo, two slides.
+
+  - layout: bullets
+    title: "The problem: many live users, one GPU"
+    b1:
+      - Many users film live video and each wants their own 3D scene back, live
+      - - Each user sends one keyframe per second
+        - "Target: the worst user's p95 latency, keyframe to screen, within 1 s"
+      - One GPU and one feed-forward 3D model must serve them all
+      - - How many users fit? Who slows whom down? What does an idle user cost?
+      - To our knowledge, no published system does this for feed-forward 3DGS
+    notes: >-
+      The 1 keyframe per second and the 1 s p95 are the service-level objective every capacity number uses
+      (G6, G15, G16, G34). The novelty claim is the README's: searched system venues and arXiv 2023-2026.
+
+  - layout: figure-full
+    title: "System: one GPU, one server per model"
+    img1: figures/system.png
+    notes: >-
+      Each laptop reaches the server through ssh -L, so the pages run on localhost and Chrome allows the camera.
+      StreamSplat's server (8765) also serves the pages; StreamVGGT (8766) and CUT3R (8767) run in the recon image;
+      a second StreamSplat server (8768) is where a session migrates. Every server is its own process and container
+      on the same GPU. The monitor talks to each server's /control with the control token.
+
+  - layout: figure-full
+    title: What the audience will see
+    img1: figures/audience.png
+    notes: >-
+      Left: what each laptop shows. The 3D view turns with the mouse; front, side and top buttons.
+      Right: the monitor on the projector: every user's live result, SplatVisor's session panel, GPU memory and load.
+      Screenshots are from the 2026-12-12 functional check of PR #38, not a measurement.
+      Next: switch to the browser for live demo part 1.
+
+  - layout: lead-figure
+    title: Choosing a model
+    b1:
+      - Each model is its own server and container on the same GPU; the link picks the model
+      - Point maps are drawn as Gaussians, so the browser is unchanged; unsure areas fade to grey
+    img1: figures/models.png
+    notes: >-
+      StreamSplat: 37.76 dB keyframe PSNR against the paper's 37.83 on DAVIS 2017 val, the authors' metric (G8);
+      G36 found the outputs bitwise equal under the new driver. StreamVGGT: 71.5 and 72.6 ms of model time per frame
+      with frame 0 plus the latest 9 frames, one user at 518x294, driver 595.112.07 (G37, t(9) in its step-1 table).
+      CUT3R: G38 stopped at its bug checks, so no timing exists; the server uses the step function that matched the
+      authors' code bitwise. No PSNR was measured for StreamVGGT or CUT3R.
+
+  - layout: figure-full
+    title: "SplatVisor: each session managed like a VM"
+    img1: figures/verbs.png
+    notes: >-
+      Measured cells: suspend reply within 47 ms and next result within 0.93 s of resume (G39 A1);
+      migrate 58-128 ms with no keyframe lost over 20 moves under 16 other users (G39 B);
+      hibernate 1.0-1.1 s and wake 0.63-0.70 s on an idle server (G39 A2);
+      preempt: users' p95 60.0 ms with checks only on change against 57.9 ms with no batch job (G40 C2E against C0).
+      All on the RTX 6000 Ada with driver 595.91.07. The other verbs passed functional checks only (README), so no numbers.
+      Next: live demo part 2 on the monitor.
+
+  - layout: lead-figure
+    title: Current numbers
+    b1:
+      - Users served by one RTX 6000 Ada at 1 keyframe per second each, worst user's p95 within 1 s
+      - "Quality cost of the two bf16 steps: 0.19 dB keyframe PSNR (DAVIS 2017 val, authors' metric)"
+    img1: figures/capacity.png
+    notes: >-
+      4 and 10: G15 (serial and fast). 14: G16 (depthbf16). 23: G23 (vits, pinned frames, no streaming).
+      20: G34, the live server with real WebSocket users over loopback, JPEG upload and q8 results, on a second
+      RTX 6000 Ada still on driver 595.91.07. After the 2026-12-09 driver update to 595.112.07, G36 found 10 (fast)
+      and 14 (depthbf16) fail in both repeats; the served rates bound the new capacities at 9 and 13, not measured.
+      0.19 dB: G16's cumulative keyframe PSNR drop against G8 (0.189). The registration of G36 says the main
+      capacities are not to be quoted for that machine until re-run under the new driver; hence the marks.
+
+  - layout: bullets
+    title: Next steps
+    b1:
+      - Re-measure capacity under the new driver
+      - - The capacities measured before the 2026-12-09 update fail after it; the cause is not yet isolated
+      - Fix admission in the live server
+      - - It estimates the update time at low load, so it admits users it then cannot serve
+      - StreamVGGT and CUT3R in the server
+      - - Capacity and quality not measured yet; migration and hibernation not run for them
+      - Real networks
+      - - Every measured user so far ran on the same machine; Wi-Fi adds delay and jitter
+    notes: >-
+      Driver: G36. Admission: G34 (EWMA estimate 38-40 ms at low load against 45-46 ms at 20 users; 22 admitted,
+      1-4 missed the SLO). StreamVGGT and CUT3R: G37 and G38 are step 0 only; README Choosing a model.
+      Loopback: G34 and G39 "What it does not show".
+
+  - layout: main-point
+    title: Thanks! Questions?
+    notes: Leave the monitor running on the second screen for questions.
