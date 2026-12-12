@@ -350,7 +350,7 @@ ${2:+#SBATCH -p $2}
 #SBATCH -o $NANO_WORK/logs/g41-$1-%j.out
 export TMPDIR=$NANO_WORK/tmp APPTAINER_CACHEDIR=$NANO_WORK/tmp/apptainer APPTAINER_TMPDIR=$NANO_WORK/tmp
 export G41_OUT=$NANO_WORK/outputs/isolation/G41
-command -v python3 > /dev/null || module load miniconda3/26.1.1
+python3 -c 'import sys; sys.exit(sys.version_info < (3, 7))' 2> /dev/null || module load miniconda3/26.1.1
 command -v apptainer > /dev/null || command -v singularity > /dev/null || module load singularity/4.3.7
 cd $NANO_HOME/code || exit 1
 exec bash experiments/isolation/run_G41_cross-env-step0.sh node $1
@@ -449,7 +449,7 @@ node() {  # node smoke|main: inside the Slurm job, from the staged checkout
   local phase=$1 seconds=180 repeats="r1 r2" set=main GPU APPTAINER provenance repeat arm run
   [ "$phase" = smoke ] && seconds=30 repeats=smoke set=smoke
   [ -n "${SLURM_JOB_ID:-}" ] || die "node runs inside the G41 Slurm job"
-  command -v python3 > /dev/null || die "$(hostname) has no python3"
+  python3 -c 'import sys; sys.exit(sys.version_info < (3, 7))' || die "$(hostname) has no python3 3.7 or later"
   APPTAINER=$(command -v apptainer || command -v singularity) && command -v nvidia-cuda-mps-control > /dev/null ||
     die "$(hostname) has no apptainer, singularity or nvidia-cuda-mps-control"
   GPU=$(gpu_uuid) || exit 1
