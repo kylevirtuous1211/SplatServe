@@ -117,6 +117,8 @@
 # - Apptainer also gets --cleanenv: a tenant sees only the variables it needs, plus the job's CUDA_VISIBLE_DEVICES
 #   without MPS (under MPS the daemon holds the job's device and its clients see it as device 0, as NVIDIA's MPS guide
 #   says). -c gives each container its own /tmp, so no tenant reaches an MPS daemon through the default pipe directory.
+#   -c also gives each container its own /dev/shm, where an MPS client and its server share pinned host memory, so
+#   every arm binds the host's /dev/shm back in, as Docker's --ipc=host shares it; ts and mps still differ only in MPS.
 #   The StreamSplat clone is bound at <repo>/third_party/StreamSplat and the run directory also at <repo>/outputs/live
 #   (StreamVGGT's strict-load report), on mount points the staged checkout carries.
 # - nvidia-smi's process table, which shows the M+C and C types, is sampled every 5 s into smi_table.jsonl; the check

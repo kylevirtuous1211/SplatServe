@@ -100,6 +100,7 @@ def command(args, run, name, share):
                 "--ipc=host", "--pid=host", "--user", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
                 *[part for key, value in env.items() for part in ("-e", f"{key}={value}")],
                 *[part for bind in binds for part in ("-v", ":".join(bind))], "-w", args.repo, image, *tenant]
+    binds.append(("/dev/shm", "/dev/shm", "rw"))  # -c gives a private /dev/shm; MPS clients share the server's, as --ipc=host does
     return [args.apptainer, "exec", "--nv", "-c", "-e", *[part for key, value in env.items() for part in ("--env", f"{key}={value}")],
             *[part for bind in binds for part in ("--bind", ":".join(bind))], "--pwd", args.repo, image, *tenant]
 
