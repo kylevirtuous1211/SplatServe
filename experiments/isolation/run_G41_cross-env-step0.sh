@@ -134,8 +134,9 @@
 #   the commits into the staged tree, and checks every staged file's sha256 on nano4; each job checks the shared assets
 #   (SIFs and weights included) again before its first run. The fallback checks the same here, with the Docker image IDs
 #   the SIFs were built from (streamsplat:5d686e9 1d92e87c0ede, recon:05682bc-edd6d8c adddf97cd384).
-# - The fallback runs a run only between 01:00 and 06:00 Asia/Taipei; a run that leaves the window is resumed the next
-#   night. A run with another process on the GPU moves to _redo and runs once more; a second such run is kept and marked
+# - The fallback starts a run only when, after its waits for a quiet CPU and a free GPU, both now and 6 minutes later
+#   (a run takes about 4) are between 01:00 and 06:00 Asia/Taipei; otherwise it stops and resumes the next night. A
+#   run with another process on the GPU moves to _redo and runs once more; a second such run is kept and marked
 #   (contaminated_twice). On nano4 another process on the GPU is a failed bug check.
 # - A tenant gets 900 s to be ready and is killed 120 s after its stop time (a failed check). A missing run is a hole,
 #   not a bug: metrics names it and exits 1.
@@ -191,6 +192,7 @@ TORCH_HUB=$HOME/.cache/torch
 HUB_FILES="dinov2_vitb14_reg4_pretrain.pth vgg.pth vgg16-397923af.pth"
 ARMS="solo-ss solo-ss-mps solo-vggt solo-vggt-cap25 solo-vggt-cap50 ts mps cap25 cap50"
 REVERSED="cap50 cap25 mps ts solo-vggt-cap50 solo-vggt-cap25 solo-vggt solo-ss-mps solo-ss"
+RUN_MINUTES=6
 RSYNC=(rsync -a --partial-dir=.rsync-partial -e "ssh -o BatchMode=yes -o ControlMaster=no")
 
 die() { echo "$*"; exit 1; }
@@ -486,11 +488,12 @@ node() {  # node smoke|main: inside the Slurm job, from the staged checkout
   python3 "$G41" metrics --out "$OUT" --set "$set" --pins "$(pins)"
 }
 
-in_window() {
-  local hour
+in_window() {  # in_window [minutes]: now and that many minutes later are between 01:00 and 06:00 Asia/Taipei
+  local hour later
   hour=$(TZ=Asia/Taipei date +%-H)
-  [ "$hour" -ge 1 ] && [ "$hour" -lt 6 ] && return
-  die "the fallback runs between 01:00 and 06:00 Asia/Taipei only; it is $(TZ=Asia/Taipei date +%H:%M) there"
+  later=$(TZ=Asia/Taipei date -d "+${1:-0} minutes" +%-H)
+  [ "$hour" -ge 1 ] && [ "$hour" -lt 6 ] && [ "$later" -ge 1 ] && [ "$later" -lt 6 ] && return
+  die "the fallback runs between 01:00 and 06:00 Asia/Taipei only, ${1:-0} minutes ahead; it is $(TZ=Asia/Taipei date +%H:%M) there: rerun local next night to resume"
 }
 
 mps_free() {  # the kernel keeps 15 characters of a process name: nvidia-cuda-mps for the control daemon and the server
@@ -522,6 +525,8 @@ local_run() {  # local_run <repeat> <arm>: resumable; a run with another process
     mps_free
     awk '{ exit !($1 >= 8) }' /proc/loadavg && recon_quiet_cpu
     wait_free
+    in_window "$RUN_MINUTES"
+    mps_free
     echo "$(now) r$1 $2"
     "$PY" "$G41" arm --arm "$2" --run "$run" --seconds 180 --launcher docker --where local --gpu "$GPU" \
       --pipe "/tmp/mps-g41-$$" --repo "$ROOT" --streamsplat "$(readlink -f third_party/StreamSplat)" \
