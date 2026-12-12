@@ -21,8 +21,9 @@
 # the PID a tenant writes is the client PID in the MPS log. MPS: nvidia-cuda-mps-control -d in the job, outside the
 # containers, pipe directory /tmp/mps-<jobid> (shorter than 88 characters), log in the run directory; the cap is the
 # container's CUDA_MPS_ACTIVE_THREAD_PERCENTAGE, G31's mechanism. nvidia-smi every second: compute apps (PID, name,
-# memory), GPU utilisation, memory, SM clock and power, into smi.jsonl. The account comes from G41_ACCOUNT, --gpus-per-node=1, 12 CPUs,
-# 100 GB, -t 01:45:00 (smoke 00:30:00); the partition is the one sbatch --test-only reports.
+# memory), GPU utilisation, memory, SM clock and power, into smi.jsonl. The account is the NCHC project the plan approved
+# (stage takes it as G41_ACCOUNT, job.yaml records it); --gpus-per-node=1, 12 CPUs, 100 GB, -t 01:45:00 (smoke
+# 00:30:00); the partition is the one sbatch --test-only reports.
 #
 # Arms (each repeat nine runs of 180 s):
 #   solo-ss          StreamSplat alone, no MPS                   the light tenant's baseline, every ratio's denominator
@@ -150,7 +151,8 @@
 # staged to nano4); StreamVGGT ready after 16 s, 79.0 ms; both exited 0 and nvidia-smi typed each C. The metrics and
 # checks pass probes/g41_metrics_check.py on synthetic runs.
 #
-# Usage: G41_SIF_DIR=<dir> bash experiments/isolation/run_G41_cross-env-step0.sh stage  (copy to nano4, job.yaml)
+# Usage: G41_SIF_DIR=<dir> G41_ACCOUNT=<project> bash experiments/isolation/run_G41_cross-env-step0.sh stage
+#                                                                               (copy to nano4, job.yaml)
 #        bash experiments/isolation/run_G41_cross-env-step0.sh smoke | submit   (the 30-minute job | the main job)
 #        bash experiments/isolation/run_G41_cross-env-step0.sh fetch            (results back, sha256 checked, cost)
 #        bash experiments/isolation/run_G41_cross-env-step0.sh local            (the fallback here; resumable)
@@ -167,7 +169,6 @@ JOB=g41-cross-env-step0
 NANO_HOME=/home/NANO4_USER/splatserve/$JOB
 NANO_WORK=/work/NANO4_USER/splatserve/$JOB
 NANO_SHARED=/work/NANO4_USER/splatserve/_shared
-ACCOUNT=${G41_ACCOUNT:?set G41_ACCOUNT}
 DELETE_JOB=2026-12-15T12:00:00Z
 DELETE_SHARED=2026-12-26T12:00:00Z
 SS_COMMIT=5d686e9f5869207055802721eb736f977d1539ef
@@ -203,6 +204,10 @@ need_socket() {
 }
 push_manifest() { nano "cat > $NANO_HOME/manifests/job.yaml" < "$MANIFEST" || die "could not write job.yaml on nano4"; }
 edit_manifest() { "$PY" "$G41" manifest --file "$MANIFEST" "$@"; }
+staged_account() {
+  ACCOUNT=$("$PY" -c 'import json, sys; print(json.load(open(sys.argv[1]))["config"]["account"])' "$MANIFEST" 2> /dev/null) ||
+    die "no account in $MANIFEST: stage first"
+}
 now() { date -u +%FT%TZ; }
 
 pins() {
@@ -243,9 +248,11 @@ tree_sums() {  # tree_sums <dir> <name>: sha256 lines of every file but .git, as
 }
 
 stage() {
-  local sif staged
+  local sif staged bytes quota
   need_socket
   [ -n "${G41_SIF_DIR:-}" ] || die "set G41_SIF_DIR to the directory holding $SS_SIF and $RECON_SIF"
+  ACCOUNT=${G41_ACCOUNT:-}
+  [[ $ACCOUNT =~ ^[A-Za-z0-9]+$ ]] || die "set G41_ACCOUNT to the NCHC project the plan approved; job.yaml records it for smoke, submit and fetch"
   clean_tree
   pinned third_party/StreamSplat "$SS_COMMIT"
   pinned third_party/StreamVGGT "$VGGT_COMMIT"
@@ -366,7 +373,7 @@ submit_phase() {  # submit_phase smoke|main
   local phase=$1 hours=1.75 script test partition=${G41_PARTITION:-} balance id staged queue
   [ "$phase" = smoke ] && hours=0.5
   need_socket
-  [ -f "$MANIFEST" ] || die "no $MANIFEST: stage first"
+  staged_account
   if [ "$phase" = main ]; then
     "$PY" -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("bug_checks_pass") else 1)' "$OUT/smoke/metrics.json" \
       2> /dev/null || die "the smoke job's checks have not passed here (fetch it, then metrics smoke)"
@@ -401,6 +408,7 @@ submit_phase() {  # submit_phase smoke|main
 fetch() {
   local ids acct
   need_socket
+  staged_account
   ids=$("$PY" -c 'import json, sys; print(",".join(str(job["id"]) for job in json.load(open(sys.argv[1]))["slurm_jobs"]))' "$MANIFEST" 2> /dev/null)
   [ -n "$ids" ] || die "no Slurm job in $MANIFEST"
   acct=$(nano "sacct -X -n -P -j $ids --format=JobID,JobName,Partition,State,ExitCode,Elapsed,ElapsedRaw,Timelimit,Submit,Start,End,NodeList,AllocTRES") ||

@@ -72,7 +72,7 @@ You need Linux, an NVIDIA GPU, Docker with the NVIDIA Container Toolkit (and Bui
   Where that runner is absent, `./reproduce.sh smoke` runs the same step 0 into `outputs/reproduce/smoke/`; put `G36_STEP0=outputs/reproduce/smoke/step0 G36_DONE=outputs/reproduce/smoke/metrics.json` in front of either runner to use it.
   The two runners share a lock (`outputs/stateful-recon/.gpu.lock`), so they never run at the same time.
   `build` converts CUT3R's checkpoint once, offline, into a plain state_dict (`third_party/weights/cut3r/cut3r_512_dpt_4_64.state_dict.pt`, its sha256 added to `third_party/weights/SHA256SUMS`); nothing loads the original checkpoint, because its loader can run code.
-- G41 runs on nano4 from this machine, over an open `ssh nano4` control socket: `G41_SIF_DIR=<dir with the two SIFs> bash experiments/isolation/run_G41_cross-env-step0.sh stage`, then `smoke`, `fetch`, `metrics smoke`, `submit`, `fetch` and `metrics`.
+- G41 runs on nano4 from this machine, over an open `ssh nano4` control socket: `G41_SIF_DIR=<dir with the two SIFs> G41_ACCOUNT=<the NCHC project the plan approved> bash experiments/isolation/run_G41_cross-env-step0.sh stage`, then `smoke`, `fetch`, `metrics smoke`, `submit`, `fetch` and `metrics`.
   Its fallback on this machine is `local`, which runs only between 01:00 and 06:00 Asia/Taipei and only on an idle GPU without MPS; its numbers go to `outputs/isolation/G41/local/`.
   `python3 probes/g41_metrics_check.py` checks the metrics and bug checks on synthetic runs, without a GPU.
 
