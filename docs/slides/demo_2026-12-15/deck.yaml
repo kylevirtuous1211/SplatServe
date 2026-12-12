@@ -1,6 +1,6 @@
-# Demo deck for 2026-12-15, in the deck-style house style. Build from this directory (see figures.py):
-#   uv run figures.py
-#   uv run ~/.claude/skills/deck-style/scripts/deckgen.py deck.yaml -o splatserve-demo.pptx
+# Demo deck for 2026-12-15, in the deck-style house style. The figures rebuild with `uv run figures.py`; the deck
+# itself is built from this file by the deck-style skill's deckgen.py, which is not in this repository, so without it
+# edit splatserve-demo.pptx directly (see figures.py).
 # Slides carry no LOG entry IDs; the notes name the entry behind every number.
 slides:
   - layout: title

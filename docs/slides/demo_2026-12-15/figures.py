@@ -7,8 +7,10 @@ verbs and the capacity chart. Every number is typed in below beside the LOG.md e
 
     cd docs/slides/demo_2026-12-15
     uv run figures.py                                                       # writes figures/*.png
-    uv run ~/.claude/skills/deck-style/scripts/deckgen.py deck.yaml -o splatserve-demo.pptx
-    uv run ~/.claude/skills/deck-style/scripts/render.py splatserve-demo.pptx -o <preview dir>
+
+splatserve-demo.pptx is committed, so anyone can edit it in PowerPoint or Google Slides and paste a new figure over
+the old one. Rebuilding the whole deck from deck.yaml needs deckgen.py and the template of the deck-style Claude Code
+skill, which are not in this repository; with that skill, its deckgen.py builds deck.yaml and render.py previews it.
 
 screens/ holds the screenshots of the 2026-12-12 functional check (PR #38's pages on the real servers).
 """
