@@ -97,9 +97,10 @@ def system():
 def labelled(ax, img, labels):
     ax.imshow(img)
     ax.axis("off")
-    for x, y, text in labels:
-        ax.text(x, y, text, fontsize=11, color="white", weight="bold", ha="center", va="center",
-                bbox=dict(boxstyle="round,pad=0.35", fc=RUST, ec="white", lw=1.2))
+    for x, y, text, *to in labels:  # an optional target draws an arrow from the label to it
+        ax.annotate(text, to[0] if to else (x, y), (x, y), fontsize=11, color="white", weight="bold", ha="center",
+                    va="center", bbox=dict(boxstyle="round,pad=0.35", fc=RUST, ec="white", lw=1.2),
+                    arrowprops=dict(arrowstyle="-|>", color=RUST, lw=2.2) if to else None)
 
 
 def audience():
@@ -109,13 +110,13 @@ def audience():
     for i, (img, labels, caption) in enumerate([
         (user, [(400, 300, "the 3D scene, drag to turn"), (1060, 215, "camera in"),
                 (1000, 520, "session state, S / M / L")], "User page: one per laptop"),
-        (monitor, [(440, 230, "every user's live result"), (1040, 175, "SplatVisor verbs"),
-                   (1040, 560, "GPU memory and load")], "Monitor: on the projector"),
+        (monitor, [(440, 230, "every user's live result"), (640, 440, "SplatVisor verbs", (880, 318)),
+                   (560, 640, "GPU memory and load", (880, 640))], "Monitor: on the projector"),
     ]):
         ax = fig.add_axes([0.005 + i * 0.5, 0.2, 0.49, 0.79])
         labelled(ax, img, labels)
         fig.text(0.25 + i * 0.5, 0.135, caption, fontsize=14, weight="bold", ha="center", va="center")
-    fig.text(0.5, 0.012, "Screenshots from a rehearsal on 2026-12-12; the numbers on them are not measurements.",
+    fig.text(0.5, 0.012, "Screenshots from the 2026-12-12 functional check; the numbers on them are not measurements.",
              fontsize=10.5, color=INK2, ha="center", va="bottom")
     fig.savefig(OUT / "audience.png", dpi=200)
 
