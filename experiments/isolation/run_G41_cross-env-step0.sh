@@ -132,8 +132,9 @@
 # - No MPS daemon of ours runs before a run (our user's nvidia-cuda-mps processes, in meta.json); in the arms without
 #   MPS, nvidia-smi typing each tenant C and the GPU holding no process but ours cover a daemon of anyone else.
 # - Provenance on nano4: stage refuses a working tree with tracked changes, checks the clones and weights here, writes
-#   the commits into the staged tree, and checks every staged file's sha256 on nano4; each job checks the shared assets
-#   (SIFs and weights included) again before its first run. The fallback checks the same here, with the Docker image IDs
+#   the commits into the staged tree, and checks the staged code's sha256 on nano4's login node; each job checks the
+#   shared assets (SIFs and weights included, about 22 GB, too much hashing for a login node) on its compute node
+#   before its first run. stage reads the nano4 quota first and stops when the rules' headroom would not remain. The fallback checks the same here, with the Docker image IDs
 #   the SIFs were built from (streamsplat:5d686e9 1d92e87c0ede, recon:05682bc-edd6d8c adddf97cd384).
 # - The fallback starts a run only when, after its waits for a quiet CPU and a free GPU, both now and 6 minutes later
 #   (a run takes about 4) are between 01:00 and 06:00 Asia/Taipei; otherwise it stops and resumes the next night. A
@@ -159,6 +160,7 @@
 #        bash experiments/isolation/run_G41_cross-env-step0.sh metrics [main|smoke|local]   (re-derive metrics.json)
 #        (node smoke|main is what the generated sbatch script runs on the compute node)
 set -u
+[ -n "${G41_SIF_DIR:-}" ] && G41_SIF_DIR=$(realpath -m "$G41_SIF_DIR")
 cd "$(dirname "$0")/../.."
 ROOT=$PWD
 PY=python3
@@ -312,9 +314,16 @@ data.setdefault("slurm_jobs", [])
 data.setdefault("cost", [])
 path.write_text(json.dumps(data, indent=1) + "\n")
 EOF
-  edit_manifest --set estimated_bytes "$(cd "$TORCH_HUB/hub/checkpoints" && du -scbL $HUB_FILES "$G41_SIF_DIR/$SS_SIF" \
-    "$G41_SIF_DIR/$RECON_SIF" "$ROOT/third_party/StreamSplat" "$ROOT/third_party/StreamVGGT" "$ROOT/third_party/weights/streamvggt" \
-    "$STAGING" | tail -1 | cut -f1)"
+  bytes=$(cd "$TORCH_HUB/hub/checkpoints" && du -scbL $HUB_FILES "$G41_SIF_DIR/$SS_SIF" "$G41_SIF_DIR/$RECON_SIF" \
+    "$ROOT/third_party/StreamSplat" "$ROOT/third_party/StreamVGGT" "$ROOT/third_party/weights/streamvggt" "$STAGING") ||
+    die "du could not size every file to stage"
+  bytes=$(tail -1 <<< "$bytes" | cut -f1)
+  quota=$(nano "df -BG --output=used,avail /home/NANO4_USER /work/NANO4_USER") || die "df on nano4 failed"
+  echo "nano4 quota, /home then /work:" $quota "(staging $(( bytes / 2 ** 30 + 1 )) GiB at most)"
+  awk -v need=$(( bytes / 2 ** 30 + 1 )) 'NR == 2 { cap = 450; keep = 50 } NR == 3 { cap = 1800; keep = 200 }
+    NR > 1 { gsub("G", ""); if ($1 + 0 > cap || $2 + 0 < need + keep) bad = 1 } END { exit bad || NR != 3 }' <<< "$quota" ||
+    die "nano4 quota too tight: /home at most 450 GiB used with the staged size + 50 GiB free, /work 1800 and + 200 (nano4 rules)"
+  edit_manifest --set estimated_bytes "$bytes" --set quota "$("$PY" -c 'import json, sys; print(json.dumps({"read_utc": sys.argv[1], "df": sys.argv[2]}))' "$(now)" "$quota")"
   nano "mkdir -p $NANO_HOME/manifests $NANO_HOME/sbatch $NANO_WORK/outputs $NANO_WORK/tmp $NANO_WORK/logs \
     $NANO_SHARED/containers $NANO_SHARED/weights/streamvggt $R_TORCH/hub/checkpoints $NANO_SHARED/data/kitti360 \
     $NANO_SHARED/manifests" || die "could not create the nano4 directories"
@@ -338,11 +347,11 @@ EOF
   (cd "$TORCH_HUB/hub/checkpoints" && "${RSYNC[@]}" --ignore-existing $HUB_FILES "nano4:$R_TORCH/hub/checkpoints/") &&
   "${RSYNC[@]}" --ignore-existing third_party/data/kitti360/kitti360.mp4 "nano4:$R_VIDEO" &&
   "${RSYNC[@]}" "$STAGING/shared.sha256" "nano4:$NANO_SHARED/$R_SUMS" || die "rsync to nano4 failed"
-  nano "cd $NANO_HOME/code && sha256sum -c --quiet ../manifests/code.sha256 && cd $NANO_SHARED && nice -n 19 sha256sum -c --quiet $R_SUMS" ||
-    die "a staged file fails its sha256 on nano4"
-  edit_manifest --set staged_utc "\"$(now)\"" --set staged_verified true
+  nano "cd $NANO_HOME/code && sha256sum -c --quiet ../manifests/code.sha256" || die "a staged code file fails its sha256 on nano4"
+  edit_manifest --set staged_utc "\"$(now)\"" --set staged_code_verified true \
+    --set shared_assets_verified_by '"each job on its compute node, before its first run (not on the login node)"'
   push_manifest
-  echo "staged and verified on nano4: $(git rev-parse --short HEAD), $(wc -l < "$STAGING/shared.sha256") shared files; job.yaml at $NANO_HOME/manifests/job.yaml"
+  echo "staged on nano4, code verified: $(git rev-parse --short HEAD), $(wc -l < "$STAGING/shared.sha256") shared files, checked by each job; job.yaml at $NANO_HOME/manifests/job.yaml"
 }
 
 write_sbatch() {  # write_sbatch <smoke|main> <partition or ""> <file>
