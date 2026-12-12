@@ -64,7 +64,10 @@ slides:
       Measured cells: suspend reply within 47 ms and next result within 0.93 s of resume (G39 A1);
       migrate 58-128 ms with no keyframe lost over 20 moves under 16 other users (G39 B);
       hibernate 1.0-1.1 s and wake 0.63-0.70 s on an idle server (G39 A2);
-      preempt: users' p95 60.0 ms with checks only on change against 57.9 ms with no batch job (G40 C2E against C0).
+      preempt: a joining user's first result after 3.07 s against 1.65 s with no batch job (connect to first result,
+      median), and users' p95 60.0 ms with checks only on change against 57.9 ms with no batch job (G40 C2E against C0).
+      Suspend frees only that session's state, 24.6-28.1 MiB by the allocator and 10-14 MiB by nvidia-smi (G39 A1),
+      so the slide does not say the GPU is freed. Beige rows are the two process-wide verbs.
       All on the RTX 6000 Ada with driver 595.91.07. The other verbs passed functional checks only (README), so no numbers.
       Next: live demo part 2 on the monitor.
 

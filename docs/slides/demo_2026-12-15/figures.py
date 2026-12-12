@@ -152,7 +152,7 @@ def models():
 VERBS = [
     ("profile S / M / L", "vGPU profile, resize", "a keyframe every 2 / 1 / 0.5 s", "", ""),
     ("pause / resume", "pause", "no keyframes; the state stays on the GPU", "", ""),
-    ("suspend / resume", "suspend to RAM", "the state moves to host memory, GPU freed",
+    ("suspend / resume", "suspend to RAM", "the session's state moves to host memory",
      "reply within 47 ms;", "next result within 0.93 s"),  # LOG G39 A1
     ("overcommit", "overcommit", "a user who does not fit waits in a queue", "", ""),
     ("snapshot / restore", "VM snapshot", "save the state; load it into any user", "", ""),
@@ -161,13 +161,13 @@ VERBS = [
     ("hibernate / wake", "suspend the whole VM", "the whole server process leaves the GPU",
      "off in 1.0-1.1 s,", "back in 0.63-0.70 s"),  # LOG G39 A2
     ("preempt", "spot instance", "a batch job runs only while nobody is served",
-     "users' p95 60 ms", "(58 ms without the job)"),  # LOG G40, C2E against C0
+     "new user's first result 3.07 s *", "users' p95 60 ms *"),  # LOG G40, C2E; C0 in the caption
 ]
 
 
 def verbs():
     fig, ax = canvas()
-    cols = [(0.15, "Verb"), (2.35, "VM analogue"), (4.75, "What happens"), (9.2, "Measured cost")]
+    cols = [(0.15, "Verb"), (2.35, "VM analogue"), (4.75, "What happens"), (8.7, "Measured cost")]
     top, row = 4.72, 0.405
     box(ax, 0.05, top - 0.2, 11.95, top + 0.22, NAVY, r=0.04)
     for x, head in cols:
@@ -176,8 +176,8 @@ def verbs():
         y = top - 0.42 - i * row
         if i in (7, 8):
             box(ax, 0.05, y - row / 2 + 0.02, 11.95, y + row / 2 - 0.02, BEIGE, r=0.03)
-        elif i % 2 == 0:
-            box(ax, 0.05, y - row / 2 + 0.02, 11.95, y + row / 2 - 0.02, "#F4F6F8", r=0.03)
+        else:
+            ax.plot([0.05, 11.95], [y - row / 2, y - row / 2], color=GRID, lw=0.8)
         ax.text(cols[0][0], y, verb, fontsize=12, weight="bold", va="center")
         ax.text(cols[1][0], y, vm, fontsize=12, va="center")
         ax.text(cols[2][0], y, what, fontsize=12, va="center")
@@ -186,9 +186,11 @@ def verbs():
             ax.text(cols[3][0], y - 0.1, m2, fontsize=11, va="center", color=DEEP)
         else:
             ax.text(cols[3][0], y, "works, not measured", fontsize=11, va="center", color=INK2)
-    ax.text(0.15, 0.55, "Shaded: the whole server process; the other verbs act on one session.", fontsize=10.5,
+    ax.text(0.15, 0.64, "Beige rows act on the whole server process; the others act on one session.", fontsize=10.5,
             color=INK2, va="center")
-    ax.text(0.15, 0.27, "Measured on one RTX 6000 Ada, driver 595.91.07, live-server defaults, 1 keyframe per second "
+    ax.text(0.15, 0.41, "* Without the batch job: a new user's first result after 1.65 s, users' p95 58 ms.",
+            fontsize=10.5, color=INK2, va="center")  # LOG G40 C0
+    ax.text(0.15, 0.18, "Measured on one RTX 6000 Ada, driver 595.91.07, live-server defaults, 1 keyframe per second "
             "per user, users on the same machine.", fontsize=10.5, color=INK2, va="center")
     fig.savefig(OUT / "verbs.png", dpi=200)
 
