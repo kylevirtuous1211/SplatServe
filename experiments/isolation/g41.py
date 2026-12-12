@@ -125,10 +125,14 @@ def arm(args):
     run.mkdir(parents=True)
     tenants = ARMS[args.arm]
     mps = any(share is not None for share in tenants.values())
-    gpu = smi(args.gpu, "--query-gpu=uuid,name,driver_version,clocks.sm,clocks.max.sm,compute_mode,memory.total").split(", ")
+    gpu = smi(args.gpu, "--query-gpu=uuid,name,driver_version,clocks.sm,clocks.max.sm,compute_mode,memory.total,"
+                        "clocks.applications.graphics").split(", ")
+    ours = subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "nvidia-cuda-mps"], capture_output=True, text=True).stdout
     meta = {"arm": args.arm, "seconds": args.seconds, "mps": mps, "where": args.where, "launcher": args.launcher,
-            "node": socket.gethostname(), "pipe": args.pipe if mps else None, "loadavg_start": Path("/proc/loadavg").read_text().strip(),
-            "gpu": dict(zip(("uuid", "name", "driver", "sm_clock_mhz", "sm_clock_max_mhz", "compute_mode", "memory_mib"), gpu)),
+            "node": socket.gethostname(), "slurm_job": os.environ.get("SLURM_JOB_ID"), "pipe": args.pipe if mps else None,
+            "loadavg_start": Path("/proc/loadavg").read_text().strip(), "mps_before": [int(pid) for pid in ours.split()],
+            "gpu": dict(zip(("uuid", "name", "driver", "sm_clock_mhz", "sm_clock_max_mhz", "compute_mode", "memory_mib",
+                             "sm_app_clock_mhz"), gpu)),
             "tenants": {}, **json.loads(args.provenance)}
     env, procs, stop, daemon, made_pipe, started = dict(os.environ), {}, threading.Event(), [], False, False
     sampler = threading.Thread(target=sample, args=(run, args.gpu, stop))
@@ -237,8 +241,8 @@ def check(run):
             bugs.append(f"{name}: PID {pid} is not a client in the MPS control log")
         if types.get(pid) != {"M+C" if mps else "C"}:
             bugs.append(f"{name}: nvidia-smi typed PID {pid} {sorted(types.get(pid, []))}, not {'M+C' if mps else 'C'}")
-    if not mps and (run / "mps").exists():
-        bugs.append("an MPS daemon in an arm without MPS")
+    if meta["mps_before"]:
+        bugs.append(f"an MPS daemon or server of ours ran before the run: PIDs {meta['mps_before']}")
     foreign = set()
     for row in rows(run / "smi.jsonl"):
         for pid, process, _, line in apps(row):
@@ -318,9 +322,9 @@ def metrics(args):
                 bugs.append(f"{repeat}/{name}: GPU not exclusive: {verdict['foreign']}")
             runs.setdefault(repeat, {})[name] = run
     identity = {label: (meta["gpu"]["uuid"], meta["gpu"]["name"], meta["gpu"]["driver"], meta["node"],
-                        meta["gpu"]["sm_clock_max_mhz"]) for label, meta in metas}
+                        meta["gpu"]["sm_clock_max_mhz"], meta["gpu"]["sm_app_clock_mhz"], meta["slurm_job"]) for label, meta in metas}
     if len(set(identity.values())) != 1:
-        bugs.append(f"not one card, driver, node and SM clock: {sorted(set(identity.values()))}")
+        bugs.append(f"not one card, driver, node, SM clock setting and Slurm job: {sorted(set(identity.values()), key=str)}")
     for label, meta in metas:
         image = "sif_sha256" if meta["where"] == "nano4" else "image_id"
         want = {"streamsplat_commit": pins["streamsplat_commit"], "streamvggt_commit": pins["streamvggt_commit"],

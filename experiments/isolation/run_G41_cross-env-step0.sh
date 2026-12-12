@@ -124,8 +124,12 @@
 # - nvidia-smi's process table, which shows the M+C and C types, is sampled every 5 s into smi_table.jsonl; the check
 #   reads the samples after go. The GPU is the job's (by UUID), and our MPS server is the one our control log started.
 # - A solo arm's overlap check is its tenant's own span (first start to last end) >= 170 s.
-# - One card: the GPU UUID, name, driver, node and maximum SM clock are equal over the runs of one job (or of the local
-#   fallback); each run's median SM clock in the window is reported.
+# - One card: the GPU UUID, name, driver, node, maximum and application SM clocks (the clock setting) and Slurm job ID
+#   are equal over the runs of one set (the local fallback has no job ID); each run's median SM clock in the window,
+#   which load moves, is reported. A job keeps a clean run only from its own requeue; a run another job left moves to
+#   _aborted and runs again, so one job holds both repeats.
+# - No MPS daemon of ours runs before a run (our user's nvidia-cuda-mps processes, in meta.json); in the arms without
+#   MPS, nvidia-smi typing each tenant C and the GPU holding no process but ours cover a daemon of anyone else.
 # - Provenance on nano4: stage refuses a working tree with tracked changes, checks the clones and weights here, writes
 #   the commits into the staged tree, and checks every staged file's sha256 on nano4; each job checks the shared assets
 #   (SIFs and weights included) again before its first run. The fallback checks the same here, with the Docker image IDs
@@ -458,7 +462,8 @@ node() {  # node smoke|main: inside the Slurm job, from the staged checkout
       if [ -f "$run/check.json" ]; then
         python3 -c 'import json, sys; c = json.load(open(sys.argv[1])); sys.exit(1 if c["bugs"] or c["foreign"] else 0)' "$run/check.json" ||
           { echo "$run failed its checks in an earlier attempt"; exit 3; }
-        continue
+        python3 -c 'import json, sys; sys.exit(json.load(open(sys.argv[1]))["slurm_job"] != sys.argv[2])' "$run/meta.json" "$SLURM_JOB_ID" &&
+          continue
       fi
       [ -e "$run" ] && mkdir -p "$OUT/_aborted" && mv "$run" "$OUT/_aborted/${repeat}_${arm}_$(date +%s)"
       for _ in $(seq 60); do

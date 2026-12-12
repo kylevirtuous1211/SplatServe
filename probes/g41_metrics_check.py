@@ -1,7 +1,8 @@
 """CPU check of experiments/isolation/g41.py's bug checks and metrics (G41) on synthetic runs with known answers:
 F, S, D1 and D2 when both hold; D2 failing when cap25 is slow; D1 failing in one repeat only; exit 3 with no numbers
 when the cap does not bind, a tenant is not an MPS client, or another process holds the GPU on nano4; a crashed
-tenant's own PID not taken for another process; a contaminated local run kept and marked; exit 1 for a missing run.
+tenant's own PID not taken for another process; runs from two Slurm jobs, or an MPS daemon of ours before a run, a
+failed check; a contaminated local run kept and marked; exit 1 for a missing run.
 
   python3 probes/g41_metrics_check.py [--dir DIR]   (default: a temporary directory)
 """
@@ -21,7 +22,7 @@ PASSING = {"solo-ss": {"ss": 30}, "solo-ss-mps": {"ss": 30}, "solo-vggt": {"vggt
            "cap25": {"ss": 36, "vggt": 200}, "cap50": {"ss": 45, "vggt": 120}}
 
 
-def write_run(run, arm, service_ms, where="nano4", client=True, foreign=False, crash=None):
+def write_run(run, arm, service_ms, where="nano4", client=True, foreign=False, crash=None, job="1", mps_before=()):
     tenants = g41.ARMS[arm]
     mps = any(share is not None for share in tenants.values())
     run.mkdir(parents=True)
@@ -49,8 +50,9 @@ def write_run(run, arm, service_ms, where="nano4", client=True, foreign=False, c
             f"{SERVER} for user 1\n" + "".join(f"[t Control 7] NEW CLIENT {PIDS[name]} from user 1: Server already exists\n"
                                                 for name in tenants if client))
     image = "sif_sha256" if where == "nano4" else "image_id"
-    meta = {"arm": arm, "seconds": SECONDS, "mps": mps, "where": where, "node": "n1", "go": GO,
-            "gpu": {"uuid": "GPU-1", "name": "H200", "driver": "1", "sm_clock_max_mhz": "1980"},
+    meta = {"arm": arm, "seconds": SECONDS, "mps": mps, "where": where, "node": "n1", "go": GO, "slurm_job": job,
+            "mps_before": list(mps_before), "gpu": {"uuid": "GPU-1", "name": "H200", "driver": "1", "sm_clock_max_mhz": "1980",
+                                                    "sm_app_clock_mhz": "1980"},
             "tenants": {name: {"share": share, "exit": 1 if name == crash else 0} for name, share in tenants.items()},
             "commit": "abc", "dirty": False, "streamsplat_commit": "s", "streamvggt_commit": "v", "assets_verified": True,
             **{f"{image}_{name}": PINS[image][name] for name in tenants}}
@@ -126,6 +128,12 @@ def main():
 
     code, result, log = metrics(tree(base / "crash", {"r1": PASSING, "r2": PASSING}, options={("r2", "cap25"): {"crash": "ss"}}))
     assert code == 3 and "r2/cap25: ss: exit 1" in log and "not exclusive" not in log, log
+
+    code, result, log = metrics(tree(base / "two-jobs", {"r1": PASSING, "r2": PASSING}, options={("r2", "ts"): {"job": "2"}}))
+    assert code == 3 and "Slurm job" in log, log
+
+    code, result, log = metrics(tree(base / "mps-before", {"r1": PASSING, "r2": PASSING}, options={("r1", "ts"): {"mps_before": [77]}}))
+    assert code == 3 and "r1/ts: an MPS daemon or server of ours ran before the run" in log, log
 
     hole = tree(base / "hole", {"r1": PASSING, "r2": {arm: PASSING[arm] for arm in PASSING if arm != "cap50"}})
     code, result, log = metrics(hole)
