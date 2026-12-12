@@ -11,7 +11,7 @@ metrics, and the nano4 job manifest. Stdlib only: it runs on the host, this mach
                                           metrics.json; exit 3 on a failed bug check (then no numbers), 1 on a hole
   g41.py manifest --file F [--set KEY JSON] [--append KEY JSON]   edit the nano4 job manifest (JSON, which is YAML)
 """
-import argparse, json, math, os, re, shutil, socket, subprocess, threading, time
+import argparse, json, math, os, re, shutil, signal, socket, subprocess, sys, threading, time
 from pathlib import Path
 
 ARMS = {  # arm -> {tenant: CUDA_MPS_ACTIVE_THREAD_PERCENTAGE, None without MPS}
@@ -119,6 +119,8 @@ def gone(pids, seconds):
 
 
 def arm(args):
+    for number in (signal.SIGTERM, signal.SIGHUP):  # so a kill still runs the finally that stops our containers and daemon
+        signal.signal(number, lambda received, _: sys.exit(128 + received))
     run = Path(args.run).resolve()
     run.mkdir(parents=True)
     tenants = ARMS[args.arm]
@@ -128,19 +130,24 @@ def arm(args):
             "node": socket.gethostname(), "pipe": args.pipe if mps else None, "loadavg_start": Path("/proc/loadavg").read_text().strip(),
             "gpu": dict(zip(("uuid", "name", "driver", "sm_clock_mhz", "sm_clock_max_mhz", "compute_mode", "memory_mib"), gpu)),
             "tenants": {}, **json.loads(args.provenance)}
-    env, procs, stop, daemon = dict(os.environ), {}, threading.Event(), []
+    env, procs, stop, daemon, made_pipe, started = dict(os.environ), {}, threading.Event(), [], False, False
     sampler = threading.Thread(target=sample, args=(run, args.gpu, stop))
     try:
         if mps:
             Path(args.pipe).mkdir(mode=0o700)
+            made_pipe = True
             (run / "mps").mkdir()
             env.update(CUDA_MPS_PIPE_DIRECTORY=args.pipe, CUDA_MPS_LOG_DIRECTORY=str(run / "mps"))
             subprocess.run(["nvidia-cuda-mps-control", "-d"], env=env, check=True)
+            started = True
             for _ in range(50):
                 daemon = logged(run, r"Control (\d+)\] Starting control daemon")
                 if daemon:
                     break
                 time.sleep(0.2)
+            else:
+                meta["aborted"] = "our MPS control daemon did not log its start within 10 s"
+                return
         sampler.start()
         for name, share in tenants.items():
             procs[name] = subprocess.Popen(command(args, run, name, share), env=env, stdout=open(run / f"tenant-{name}.log", "w"),
@@ -174,16 +181,19 @@ def arm(args):
         stop.set()
         if sampler.is_alive():
             sampler.join()
-        if mps:
+        if started:
             subprocess.run(["nvidia-cuda-mps-control"], input="quit\n", text=True, env=env)
             servers = logged(run, r"Starting new server (\d+)")
-            if not gone(daemon + servers, 30):
-                raise SystemExit(f"our MPS daemon {daemon} or server {servers} did not quit; stop them by {args.pipe}")
+            if not daemon or not gone(daemon + servers, 30):
+                meta["mps_left"] = f"our MPS daemon {daemon or '(not in its log)'} or server {servers} may still run; stop them by {args.pipe}"
+        if made_pipe and "mps_left" not in meta:
             shutil.rmtree(args.pipe, ignore_errors=True)
         meta["tenants"] = {name: {"share": tenants[name], "exit": proc.returncode, "image": args.ss_image if name == "ss" else args.recon_image}
                            for name, proc in procs.items()}
         meta["loadavg_end"] = Path("/proc/loadavg").read_text().strip()
         (run / "meta.json").write_text(json.dumps(meta, indent=1))
+        if "mps_left" in meta:
+            raise SystemExit(meta["mps_left"])
 
 
 def check(run):
