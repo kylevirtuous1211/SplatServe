@@ -36,6 +36,7 @@ Memory is not the limit: 14 users use 4,884 MiB, about 10% of the card.
 | `.claude/rules/` | Rules for coding agents, such as the check before every push. |
 | `docker/` | The StreamSplat image and the TeX image. |
 | `docs/reports/progress_2026-11/` | The report's LaTeX source and figures. |
+| `docs/slides/demo_2026-12-15/` | The 2026-12-15 demo deck (`splatserve-demo.pptx`), its spec and figure script, and the demo script (`demo-script.md`). |
 | `reproduce.sh` | Fetch, build, check and rerun everything below. |
 | `viewer/` | The browser side (#3): WebSplatter plus the user page and the monitor of #20, and a fake server to develop them without a GPU. See [Browser viewer](#browser-viewer). |
 
