@@ -135,8 +135,9 @@
 # - Provenance on nano4: stage refuses a working tree with tracked changes, checks the clones and weights here, writes
 #   the commits into the staged tree, and checks the staged code's sha256 on nano4's login node; each job checks the
 #   shared assets (SIFs and weights included, about 22 GB, too much hashing for a login node) on its compute node
-#   before its first run. stage reads the nano4 quota first and stops when the rules' headroom would not remain. The fallback checks the same here, with the Docker image IDs
-#   the SIFs were built from (streamsplat:5d686e9 1d92e87c0ede, recon:05682bc-edd6d8c adddf97cd384).
+#   before its first run. stage reads the nano4 quota first and stops when the rules' headroom would not remain. The
+#   fallback checks the same here, with the Docker image IDs the SIFs were built from (streamsplat:5d686e9
+#   1d92e87c0ede, recon:05682bc-edd6d8c adddf97cd384).
 # - The fallback starts a run only when, after its waits for a quiet CPU and a free GPU, both now and 6 minutes later
 #   (a run takes about 4) are between 01:00 and 06:00 Asia/Taipei; otherwise it stops and resumes the next night. A
 #   run with another process on the GPU moves to _redo and runs once more; a second such run is kept and marked
