@@ -50,11 +50,12 @@ slides:
       - Point maps are drawn as Gaussians, so the browser is unchanged; unsure areas fade to grey
     img1: figures/models.png
     notes: >-
-      StreamSplat: 37.76 dB keyframe PSNR against the paper's 37.83 on DAVIS 2017 val, the authors' metric (G8);
-      G36 found the outputs bitwise equal under the new driver. StreamVGGT: 71.5 and 72.6 ms of model time per frame
-      with frame 0 plus the latest 9 frames, one user at 518x294, driver 595.112.07 (G37, t(9) in its step-1 table).
-      CUT3R: G38 stopped at its bug checks, so no timing exists; the server uses the step function that matched the
-      authors' code bitwise. No PSNR was measured for StreamVGGT or CUT3R.
+      StreamSplat: 37.76 dB keyframe PSNR against the paper's 37.83 on DAVIS 2017 val, the authors' metric, for the
+      released code at full precision, run 2026-11-14 (G8); G36 found 64 of its windows bitwise equal under the new
+      driver. Port 8765 runs the bf16 model with ViT-S depth instead, so 37.76 is not the server's number.
+      StreamVGGT: G37 timed the model with the camera and point heads only, but the server also runs the depth head,
+      so no time is shown. CUT3R: G38 stopped at its bug checks, so no timing exists; the server uses the step
+      function that matched the authors' code bitwise. No PSNR was measured for StreamVGGT or CUT3R.
 
   - layout: figure-full
     title: "SplatVisor: each session managed like a VM"

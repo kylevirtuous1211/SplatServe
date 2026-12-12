@@ -122,9 +122,10 @@ def audience():
 
 MODELS = [
     ("user-streamsplat.jpg", "StreamSplat, port 8765",
-     ["3D Gaussians; keyframe PSNR 37.76 dB,", "paper 37.83 (DAVIS 2017 val, their metric)"]),  # LOG G8
+     ["3D Gaussians; released code, full precision:", "keyframe PSNR 37.76 dB, paper 37.83 *"]),  # LOG G8
+    # LOG G37 timed StreamVGGT with the camera and point heads only; the server also runs the depth head, so no time.
     ("user-streamvggt.jpg", "StreamVGGT, port 8766",
-     ["point map; keeps frame 0 and the last 9", "model alone: 71.5-72.6 ms per frame *"]),  # LOG G37, t(9)
+     ["point map; keeps frame 0 and the last 9", "speed in the server not measured yet"]),
     ("user-cut3r.jpg", "CUT3R, port 8767",
      ["point map; carries a recurrent state", "speed not measured yet"]),  # LOG G38: stopped at its bug checks
 ]
@@ -142,8 +143,9 @@ def models():
         fig.text(cx, 0.38, name, fontsize=13.5, weight="bold", ha="center", va="center")
         for j, line in enumerate(lines):
             fig.text(cx, 0.28 - j * 0.085, line, fontsize=11.5, ha="center", va="center")
-    fig.text(0.5, 0.015, "* one user, 518 x 294, RTX 6000 Ada, driver 595.112.07 (after the 2026-12-09 update). "
-             "Pictures: one rehearsal, the same street clip.", fontsize=10, color=INK2, ha="center", va="bottom")
+    fig.text(0.5, 0.015, "* DAVIS 2017 val, the authors' metric, RTX 6000 Ada before the 2026-12-09 driver update; port 8765 "
+             "runs a faster bf16 setting, not this one.\nPictures: the 2026-12-12 functional check on the same street clip, "
+             "not measurements.", fontsize=10, color=INK2, ha="center", va="bottom", linespacing=1.5)
     fig.savefig(OUT / "models.png", dpi=200)
 
 
