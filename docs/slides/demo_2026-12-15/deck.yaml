@@ -17,13 +17,16 @@ slides:
     b1:
       - Many users film live video and each wants their own 3D scene back, live
       - - Each user sends one keyframe per second
-        - "Target: the worst user's p95 latency, keyframe to screen, within 1 s"
+        - "Target: the worst user's p95 latency within 1 s"
       - One GPU and one feed-forward 3D model must serve them all
       - - How many users fit? Who slows whom down? What does an idle user cost?
       - To our knowledge, no published system does this for feed-forward 3DGS
     notes: >-
       The 1 keyframe per second and the 1 s p95 are the service-level objective every capacity number uses
-      (G6, G15, G16, G34). The novelty claim is the README's: searched system venues and arXiv 2023-2026.
+      (G6, G15, G16, G34). Where latency starts and stops differs: G15, G16 and G23 time it inside the server
+      (bench/capacity.py, end - release); G34 times the JPEG's arrival at the server to the client's shown reply.
+      Neither is keyframe to screen, so the slide does not say so; the Current numbers slide names each.
+      The novelty claim is the README's: searched system venues and arXiv 2023-2026.
 
   - layout: figure-full
     title: "System: one GPU, one server per model"
@@ -82,8 +85,11 @@ slides:
       20: G34, the live server with real WebSocket users over loopback, JPEG upload and q8 results, on a second
       RTX 6000 Ada still on driver 595.91.07. After the 2026-12-09 driver update to 595.112.07, G36 found 10 (fast)
       and 14 (depthbf16) fail in both repeats; the served rates bound the new capacities at 9 and 13, not measured.
+      23 was not re-run, but G36 measured that setting (OptD, pinned, ViT-S) at 22.41 updates/s back to back under
+      the new driver, fewer than the 23 per second that 23 users need, so it cannot pass. 4 (serial) was not re-run.
+      Rows 1-4 simulate users inside the server, do not stream results back, and time latency inside the server.
       0.19 dB: G16's cumulative keyframe PSNR drop against G8 (0.189). The registration of G36 says the main
-      capacities are not to be quoted for that machine until re-run under the new driver; hence the marks.
+      capacities are not to be quoted for that machine until re-run under the new driver; hence the right column.
 
   - layout: bullets
     title: Next steps

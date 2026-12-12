@@ -195,44 +195,45 @@ def verbs():
     fig.savefig(OUT / "verbs.png", dpi=200)
 
 
-CAPACITY = [
-    ("Released code, one update at a time", 4, False),  # LOG G15 serial
-    ("Less work per update (cache, bf16, graphs)", 10, True),  # LOG G15 fast; fails in G36
-    ("+ depth model in bf16", 14, True),  # LOG G16 depthbf16; fails in G36
-    ("+ pinned frames, smaller depth model", 23, False),  # LOG G23 vits
-    ("Live server, real WebSocket users †", 20, False),  # LOG G34
+CAPACITY = [  # what was measured before the driver update; what holds after it, and its colour
+    ("Released code, one update at a time", 4, "not re-run", INK2),  # LOG G15 serial
+    ("Less work per update (cache, bf16, graphs)", 10, "fails, both repeats", RUST),  # LOG G15 fast; G36
+    ("+ depth model in bf16", 14, "fails, both repeats", RUST),  # LOG G16 depthbf16; G36
+    ("+ pinned frames, smaller depth model", 23, "cannot pass \u2021", RUST),  # LOG G23 vits; G36 22.41 updates/s
+    ("Live server, real WebSocket users \u2020", 20, "this card was not updated", INK2),  # LOG G34
 ]
 
 
 def capacity():
     fig = plt.figure(figsize=(11, 11 / 3.04))
-    ax = fig.add_axes([0.385, 0.25, 0.585, 0.6])
-    names = [c[0] for c in CAPACITY][::-1]
-    users = [c[1] for c in CAPACITY][::-1]
-    fails = [c[2] for c in CAPACITY][::-1]
-    bars = ax.barh(range(len(users)), users, height=0.62, color=TEAL, edgecolor="white", linewidth=2)
-    for i, (n, bar) in enumerate(zip(users, bars)):
-        ax.text(n - (0.9 if fails[i] else 0.35), i, str(n), ha="right", va="center", color="white", fontsize=13, weight="bold")
-        if fails[i]:
-            ax.plot(n, i, marker="X", ms=15, color=RUST, mec="white", mew=1.5)
-            ax.text(n + 0.6, i, "fails after the update", va="center", fontsize=11.5, color=NAVY)
-    ax.set_yticks(range(len(names)), names, fontsize=12, color=NAVY)
+    ax = fig.add_axes([0.37, 0.3, 0.37, 0.5])
+    rows = CAPACITY[::-1]
+    ax.barh(range(len(rows)), [r[1] for r in rows], height=0.62, color=TEAL, edgecolor="white", linewidth=2)
+    side = ax.get_yaxis_transform()
+    for i, (_, n, after, color) in enumerate(rows):
+        ax.text(n - 0.35, i, str(n), ha="right", va="center", color="white", fontsize=13, weight="bold")
+        ax.text(1.04, i, after, transform=side, va="center", fontsize=12, color=color,
+                weight="bold" if color == RUST else "normal")
+    ax.text(0, 1.06, "Users served before the\n2026-12-09 driver update (595.91.07)",
+            transform=ax.transAxes, fontsize=12, weight="bold", color=NAVY, va="bottom", linespacing=1.3)
+    ax.text(1.04, 1.06, "After it\n(595.112.07)", transform=ax.transAxes, fontsize=12, weight="bold", color=NAVY,
+            va="bottom", linespacing=1.3)
+    ax.set_yticks(range(len(rows)), [r[0] for r in rows], fontsize=12, color=NAVY)
     ax.set_xlim(0, 25)
     ax.set_xticks([0, 5, 10, 15, 20, 25])
     ax.tick_params(axis="y", length=0)
     ax.tick_params(axis="x", labelsize=11)
     ax.grid(axis="x", color=GRID, lw=0.8)
     ax.set_axisbelow(True)
-    for side in ("top", "right", "left"):
-        ax.spines[side].set_visible(False)
-    ax.set_xlabel("users served", fontsize=12, color=NAVY)
-    ax.plot([], [], "s", ms=12, color=TEAL, label="driver 595.91.07, before the 2026-12-09 update")
-    ax.plot([], [], "X", ms=12, color=RUST, mec="white", label="same test after it, driver 595.112.07")
-    ax.legend(loc="lower left", bbox_to_anchor=(-0.62, 1.02), ncol=2, frameon=False, fontsize=11.5,
-              handletextpad=0.4, columnspacing=1.6)
-    fig.text(0.01, 0.015, "Pass: worst user's p95 within 1 s, every keyframe served, both repeats.  "
-             "† a second RTX 6000 Ada, still on driver 595.91.07.",
-             fontsize=10, color=INK2, va="bottom")
+    for spine in ("top", "right", "left"):
+        ax.spines[spine].set_visible(False)
+    fig.text(0.01, 0.015,
+             "Pass: worst user's p95 within 1 s, every keyframe served, both repeats; one RTX 6000 Ada, 1 keyframe per "
+             "second per user.\nRows 1-4: users simulated inside the server, results not streamed back, latency "
+             "timed inside the server.\n\u2020 WebSocket users on the same machine, JPEG in and results out; latency "
+             "from the JPEG's arrival to the user's reply; a second RTX 6000 Ada.\n\u2021 After the update this setting runs 22.4 updates/s with one user back to back; "
+             "23 users need 23.",
+             fontsize=9.5, color=INK2, va="bottom", linespacing=1.45)
     fig.savefig(OUT / "capacity.png", dpi=200)
 
 
