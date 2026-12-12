@@ -275,8 +275,9 @@ stage() {
   } > "$STAGING/shared.sha256"
   "$PY" - "$MANIFEST" "$STAGING" "$(git rev-parse HEAD)" "$(pins)" "$JOB" "$NANO_HOME" "$NANO_WORK" "$NANO_SHARED" \
     "$DELETE_JOB" "$DELETE_SHARED" "$ACCOUNT" "$ARMS" "$R_SUMS" "$(now)" <<'EOF'
-import json, sys
+import hashlib, json, sys
 from pathlib import Path
+digest = lambda name: hashlib.sha256(Path(name).read_bytes()).hexdigest()
 manifest, stage, commit, pins, job, home, work, shared, delete_job, delete_shared, account, arms, sums, now = sys.argv[1:]
 pins, path = json.loads(pins), Path(manifest)
 data = json.loads(path.read_text()) if path.exists() else {"created_at_utc": now, "slurm_jobs": [], "cost": []}
@@ -290,9 +291,13 @@ data.update({
     "inputs": {"streamsplat_commit": pins["streamsplat_commit"], "streamvggt_commit": pins["streamvggt_commit"],
                "sha256_manifest": f"{shared}/{sums}", "files": files},
     "containers": {"streamsplat": {"sha256": pins["sif_sha256"]["ss"], "docker_image_id": pins["image_id"]["ss"],
-                                   "recipe": "docker/streamsplat/Dockerfile"},
+                                   "recipe": "docker/streamsplat/Dockerfile", "recipe_sha256": digest("docker/streamsplat/Dockerfile"),
+                                   "lock": "third_party/StreamSplat/environment.yml",
+                                   "lock_sha256": digest("third_party/StreamSplat/environment.yml")},
                    "recon": {"sha256": pins["sif_sha256"]["vggt"], "docker_image_id": pins["image_id"]["vggt"],
-                             "recipe": "docker/recon/Dockerfile", "lock": "docker/recon/requirements.recon.txt"}},
+                             "recipe": "docker/recon/Dockerfile", "recipe_sha256": digest("docker/recon/Dockerfile"),
+                             "lock": "docker/recon/requirements.recon.txt",
+                             "lock_sha256": digest("docker/recon/requirements.recon.txt")}},
     "shared_assets": {"root": shared, "manifest": f"{shared}/{sums}", "owner": "NANO4_USER",
                       "delete_after_utc": delete_shared, "referenced_by": [job]},
     "archive_status": data.get("archive_status", "not started")})
