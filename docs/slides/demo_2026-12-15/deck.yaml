@@ -10,7 +10,7 @@ slides:
       - Demo, 2026-12-15
     notes: >-
       One server, one GPU, many people streaming live video and getting their own 3D scene back.
-      About 10 minutes: four slides, a live demo, three slides, a second live demo, two slides.
+      About 10 minutes: four slides, a live demo, two slides, a second live demo, three slides.
 
   - layout: bullets
     title: "The problem: many live users, one GPU"
@@ -95,16 +95,17 @@ slides:
     title: Next steps
     b1:
       - Re-measure capacity under the new driver
-      - - The capacities measured before the 2026-12-09 update fail after it; the cause is not yet isolated
+      - - The 10- and 14-user results fail after the 2026-12-09 update; the cause is not yet isolated
       - Fix admission in the live server
-      - - It estimates the update time at low load, so it admits users it then cannot serve
+      - - It admitted users it then could not serve; a low-load estimate of the update time may be why
       - StreamVGGT and CUT3R in the server
       - - Capacity and quality not measured yet; migration and hibernation not run for them
       - Real networks
       - - Every measured user so far ran on the same machine; Wi-Fi adds delay and jitter
     notes: >-
-      Driver: G36. Admission: G34 (EWMA estimate 38-40 ms at low load against 45-46 ms at 20 users; 22 admitted,
-      1-4 missed the SLO). StreamVGGT and CUT3R: G37 and G38 are step 0 only; README Choosing a model.
+      Driver: G36 re-ran only 10 (fast) and 14 (depthbf16); the code is ruled out, the driver not separated from other
+      host changes. Admission: G34 (EWMA estimate 38-40 ms at low load against 45-46 ms at 20 users; 22 admitted,
+      1-4 missed the SLO); G34 calls the low estimate consistent with the over-admission, but no arm tests it. StreamVGGT and CUT3R: G37 and G38 are step 0 only; README Choosing a model.
       Loopback: G34 and G39 "What it does not show".
 
   - layout: main-point
