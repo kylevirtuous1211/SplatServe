@@ -104,8 +104,9 @@
 # the StreamSplat clone and weights, the StreamVGGT clone and weights, the DINOv2 and VGG caches, the clip; about 22 GB),
 # delete_after_utc 2026-12-26T12:00:00Z.
 # Frozen: this runner, experiments/isolation/g41.py, bench/tenant_loop.py, bench/live_server.py,
-# bench/recon_engines.py, bench/streamvggt_step.py, bench/capacity.py, bench/streamsplat_stages.py, the two SIFs, the
-# two upstream commits, the weights' SHA256SUMS, kitti360.mp4. Any change after the numbers is a new entry (G42 on).
+# bench/recon_engines.py, bench/streamvggt_step.py, bench/capacity.py, bench/streamsplat_stages.py,
+# bench/update_format.py (each tenant's encode after every update), the two SIFs, the two upstream commits, the
+# weights' SHA256SUMS, kitti360.mp4. Any change after the numbers is a new entry (G42 on).
 #
 # Operational reading, fixed before any number (readings, not changes):
 # - An update is in the window when its end is; r divides by the window's length (170 s; the smoke job's 30 s runs use
