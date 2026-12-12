@@ -1,7 +1,7 @@
 """CPU check of experiments/isolation/g41.py's bug checks and metrics (G41) on synthetic runs with known answers:
 F, S, D1 and D2 when both hold; D2 failing when cap25 is slow; D1 failing in one repeat only; exit 3 with no numbers
-when the cap does not bind, a tenant is not an MPS client, or another process holds the GPU on nano4; a contaminated
-local run kept and marked; exit 1 for a missing run.
+when the cap does not bind, a tenant is not an MPS client, or another process holds the GPU on nano4; a crashed
+tenant's own PID not taken for another process; a contaminated local run kept and marked; exit 1 for a missing run.
 
   python3 probes/g41_metrics_check.py [--dir DIR]   (default: a temporary directory)
 """
@@ -21,7 +21,7 @@ PASSING = {"solo-ss": {"ss": 30}, "solo-ss-mps": {"ss": 30}, "solo-vggt": {"vggt
            "cap25": {"ss": 36, "vggt": 200}, "cap50": {"ss": 45, "vggt": 120}}
 
 
-def write_run(run, arm, service_ms, where="nano4", client=True, foreign=False):
+def write_run(run, arm, service_ms, where="nano4", client=True, foreign=False, crash=None):
     tenants = g41.ARMS[arm]
     mps = any(share is not None for share in tenants.values())
     run.mkdir(parents=True)
@@ -29,10 +29,11 @@ def write_run(run, arm, service_ms, where="nano4", client=True, foreign=False):
         seconds, t = service_ms[name] / 1000, GO
         lines = [{"t": GO - 5, "event": "ready", "pid": PIDS[name], "sm_share": None if share is None else str(share),
                   "mps_pipe": "/tmp/mps-1" if mps else None}]
-        while t < GO + SECONDS:
+        while t < (GO + 10 if name == crash else GO + SECONDS):
             lines.append({"t": t + seconds, "event": "update", "start": t, "end": t + seconds})
             t += seconds
-        lines.append({"t": t + 0.01, "event": "summary", "peak_reserved": 2 ** 30})
+        lines.append({"t": t + 0.01, "event": "error", "pid": PIDS[name], "oom": False, "msg": "RuntimeError()"} if name == crash
+                     else {"t": t + 0.01, "event": "summary", "peak_reserved": 2 ** 30})
         (run / f"tenant-{name}.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines))
     apps = [f"{PIDS[name]}, python, 4000" for name in tenants] + ([f"{SERVER}, nvidia-cuda-mps-server, 30"] if mps else [])
     apps += [f"{FOREIGN}, python, 9000"] if foreign else []
@@ -50,7 +51,7 @@ def write_run(run, arm, service_ms, where="nano4", client=True, foreign=False):
     image = "sif_sha256" if where == "nano4" else "image_id"
     meta = {"arm": arm, "seconds": SECONDS, "mps": mps, "where": where, "node": "n1", "go": GO,
             "gpu": {"uuid": "GPU-1", "name": "H200", "driver": "1", "sm_clock_max_mhz": "1980"},
-            "tenants": {name: {"share": share, "exit": 0} for name, share in tenants.items()},
+            "tenants": {name: {"share": share, "exit": 1 if name == crash else 0} for name, share in tenants.items()},
             "commit": "abc", "dirty": False, "streamsplat_commit": "s", "streamvggt_commit": "v", "assets_verified": True,
             **{f"{image}_{name}": PINS[image][name] for name in tenants}}
     (run / "meta.json").write_text(json.dumps(meta))
@@ -122,6 +123,9 @@ def main():
     (local / "local/r1/mps/contaminated_twice").touch()
     code, result, log = metrics(local, "local")
     assert code == 0 and result["marked_contaminated"] == ["local/r1/mps"] and result["D1"], log
+
+    code, result, log = metrics(tree(base / "crash", {"r1": PASSING, "r2": PASSING}, options={("r2", "cap25"): {"crash": "ss"}}))
+    assert code == 3 and "r2/cap25: ss: exit 1" in log and "not exclusive" not in log, log
 
     hole = tree(base / "hole", {"r1": PASSING, "r2": {arm: PASSING[arm] for arm in PASSING if arm != "cap50"}})
     code, result, log = metrics(hole)

@@ -7,7 +7,8 @@ and decoded by the engine's decode(), once, before the loop. Then prime, 10 warm
 this process's PID, a wait for the --go file (it holds the go time), and updates back to back from the go time until
 --seconds after it. One JSON line per update: start and end around update(), which synchronises. After its end each
 result is encoded as SSU1 q8, as the server's GPU thread does, and checked finite (StreamVGGT: both confidences >= 1
-too, as G37 checked). A summary line last. Exit 1 on an exception (an OOM included), 3 on a failed check.
+too, as G37 checked). A summary line last, or an error line with this process's PID. Exit 1 on an exception (an OOM
+included), 3 on a failed check.
 
   python -O bench/tenant_loop.py --model streamsplat|streamvggt --log L.jsonl --go GO [--seconds 180] [--weights W]
 """
@@ -110,7 +111,7 @@ def main():
         try:
             run(args, emit)
         except Exception as error:
-            emit(event="error", oom=type(error).__name__ == "OutOfMemoryError", msg=repr(error)[:500])
+            emit(event="error", pid=os.getpid(), oom=type(error).__name__ == "OutOfMemoryError", msg=repr(error)[:500])
             sys.exit(3 if isinstance(error, Unhealthy) else 1)
 
 

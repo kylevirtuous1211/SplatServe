@@ -189,7 +189,7 @@ def check(run):
     """The bug checks one run can answer alone: {"bugs": [...], "foreign": [...]}."""
     meta = json.loads((run / "meta.json").read_text())
     tenants, mps, go, seconds = ARMS[meta["arm"]], meta["mps"], meta.get("go"), meta["seconds"]
-    bugs, pids, spans = [], {}, {}
+    bugs, pids, spans, ours = [], {}, {}, set()
     if meta.get("aborted") or go is None:
         bugs.append(f"aborted: {meta.get('aborted')}")
     for name, share in tenants.items():
@@ -199,6 +199,7 @@ def check(run):
         updates = [row for row in log if row["event"] == "update"]
         errors = [row for row in log if row["event"] == "error"]
         exit_code = meta["tenants"].get(name, {}).get("exit")
+        ours.update(row["pid"] for row in log if "pid" in row)
         if exit_code != 0 or errors or not ready or not summary or not updates or go is None:
             bugs.append(f"{name}: exit {exit_code}, errors {errors}, ready {bool(ready)}, summary {bool(summary)}, "
                         f"{len(updates)} updates")
@@ -230,7 +231,7 @@ def check(run):
     foreign = set()
     for row in rows(run / "smi.jsonl"):
         for pid, process, _, line in apps(row):
-            if not (pid in pids.values() or (pid in servers and process.endswith("nvidia-cuda-mps-server"))):
+            if not (pid in ours or (pid in servers and process.endswith("nvidia-cuda-mps-server"))):
                 foreign.add(line)
     return {"bugs": bugs, "foreign": sorted(foreign)}
 
