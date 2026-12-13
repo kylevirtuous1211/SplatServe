@@ -11,7 +11,8 @@ Parts (users are probes/live_client.py's headless browsers):
       hibernated server
   b   two servers with 8 users each; 60 s without migration, then one more user moved between them 20 times at
       random points of its period
-  c   --arm C0|C1|C2: 2 cycles of 60 s with 4 users and 60 s without (the runner starts the batch job for C1, C2)
+  c   --arm C0|C1|C2: 2 cycles of 60 s with 4 users and 60 s without (the runner starts the batch job for C1, C2);
+      G40 adds C2P and C2E, both preempted like C2 (run_G40_preempt-polling.sh; metrics in g40.py)
 """
 import argparse, asyncio, json, math, random, statistics, sys, time
 from pathlib import Path
@@ -178,20 +179,22 @@ async def part_c(a):
         progress = Path(a.progress) if a.progress else None
         lines = len(progress.read_text().splitlines()) if progress and progress.exists() else 0
         if a.arm == "C0" or (a.arm == "C1" and lines >= 10) or \
-                (a.arm == "C2" and state["hibernated"] and (state.get("batch") or {}).get("state") == "running"):
+                (a.arm.startswith("C2") and state["hibernated"] and (state.get("batch") or {}).get("state") == "running"):
             break
         await asyncio.sleep(1)
     else:
         raise SystemExit(f"{a.arm}: did not settle")
     await asyncio.sleep(10)
+    queries = [(await control.cmd(cmd="list")).get("batch_queries")]  # G40: cuda-checkpoint runs on the batch job
     for _ in range(2):
         results, joined = {}, time.time()
         await asyncio.gather(*users(a.url, 0, 4, 60, results, frames))
         left = time.time()
         await asyncio.sleep(60)
         cycles.append({"joined": joined, "left": left, "absent_end": time.time(), "results": results})
+        queries.append((await control.cmd(cmd="list")).get("batch_queries"))
     await control.close()
-    save(a.out, "c", arm=a.arm, cycles=cycles, events=control.events)
+    save(a.out, "c", arm=a.arm, cycles=cycles, events=control.events, batch_queries=queries)
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -276,12 +279,15 @@ def metrics_b(run):
         rows.append({"ok": row["ok"], "total_ms": (t["copied"] - t["start"]) * 1000 if t else float("nan"),
                      "quiet_ms": (t["quiet"] - t["start"]) * 1000 if t else float("nan"),
                      "lost_keyframes": (m["first_keyframe"] - m["last_keyframe"] - 1) if "first_keyframe" in m else None,
-                     "gap_s": m.get("first_recv", math.nan) - m["last_recv"]})
+                     "gap_s": m.get("first_recv", math.nan) - m["last_recv"], "bytes": row["bytes"]})
     others = [r for i, rec in part["results"].items() if i != "16" for r in rec["results"]]
     first_sent, last_sent = part["rows"][0]["sent"], part["rows"][-1]["sent"]
     e2e = lambda a, b: [r["recv"] - r["release"] for r in others if a <= r["recv"] <= b]
     base, during = e2e(*part["baseline"]), e2e(first_sent - 5, last_sent + 5)
-    return {"rows": rows, "others_p95_baseline_ms": pct(base, .95) * 1000, "others_p95_migrating_ms": pct(during, .95) * 1000,
+    sent = [row["sent"] for row in part["rows"]]
+    spacing = [b - a for a, b in zip(sent, sent[1:])]  # the drawn 2.5-4.5 s, plus the reply, plus 1 s
+    return {"rows": rows, "spacing_s": [min(spacing), statistics.mean(spacing), max(spacing)],
+            "others_p95_baseline_ms": pct(base, .95) * 1000, "others_p95_migrating_ms": pct(during, .95) * 1000,
             "others_p50_baseline_ms": pct(base, .5) * 1000, "others_p50_migrating_ms": pct(during, .5) * 1000,
             "others_results": [len(base), len(during)]}
 
@@ -297,6 +303,25 @@ def batch_rate(progress, start, end):
     return (inside[-1]["updates"] - base["updates"]) / (end - start), len(inside)
 
 
+def server_timings(run):
+    """ms of each cuda-checkpoint step the server logged: batch preempted / restored, hibernated, woke."""
+    out = {"batch_preempted_ms": [], "batch_restored_ms": [], "hibernated_ms": [], "woke_ms": []}
+    for log in run.glob("server_*.log"):
+        for line in log.read_text().splitlines():
+            if not line.rstrip().endswith(" ms") and " ms, " not in line:
+                continue
+            words = line.split()
+            ms = next((float(w) for w, nxt in zip(words, words[1:] + [""]) if nxt.startswith("ms")
+                       and w.replace(".", "", 1).isdigit()), None)
+            if ms is None:
+                continue
+            for key, marker in (("batch_preempted_ms", " preempted ("), ("batch_restored_ms", " restored ("),
+                                ("hibernated_ms", " hibernated ("), ("woke_ms", " woke (")):
+                if marker in line:
+                    out[key].append(ms)
+    return out
+
+
 def metrics_c(run):
     part = json.loads((run / "part.json").read_text())
     smi, pids = read_smi(run / "smi.txt"), [int(p) for p in (run / "pids.txt").read_text().split()]
@@ -310,10 +335,11 @@ def metrics_c(run):
         first = [r["results"][0]["recv"] - r["t_connect"] for r in records if r["results"]]
         restored = [e["recv"] for e in part["events"] if e.get("event") == "batch" and e.get("state") == "running"
                     and cycle["left"] <= e["recv"] <= cycle["absent_end"]]
-        runnable_from = restored[0] if part["arm"] == "C2" and restored else cycle["left"]
+        runnable_from = restored[0] if part["arm"].startswith("C2") and restored else cycle["left"]
         present_rate, present_lines = batch_rate(progress, admitted, cycle["left"])
         out["cycles"].append({
             "e2e_p50_ms": pct(e2e, .5) * 1000, "e2e_p95_ms": pct(e2e, .95) * 1000, "e2e_n": len(e2e),
+            "e2e_over_80ms": sum(1 for x in e2e if x > 0.080) / len(e2e) if e2e else float("nan"),
             "first_result_s": first, "results": sum(len(r["results"]) for r in records),
             "batch_present_rate": present_rate, "batch_present_lines": present_lines,
             "batch_absent_rate": batch_rate(progress, runnable_from + 1, cycle["absent_end"])[0],
@@ -321,6 +347,20 @@ def metrics_c(run):
             * (cycle["absent_end"] - cycle["joined"]),
             "gpu_peak_mib": max([sum(a.get(p, 0) for p in pids) for t, a in smi
                                  if cycle["joined"] <= t <= cycle["absent_end"]] or [0])})
+        by_keyframe = {}
+        for e in part["events"]:
+            if e.get("event") == "shown" and e["rank"] in ranks and cycle["joined"] <= e["recv"] <= cycle["left"] + 2:
+                by_keyframe.setdefault(e["keyframe"], []).append(e["e2e"])
+        out["cycles"][-1]["e2e_by_keyframe"] = by_keyframe
+    out["server"] = server_timings(run)
+    return out
+
+
+def merge_lists(dicts):
+    out = {}
+    for d in dicts:
+        for k, v in d.items():
+            out.setdefault(k, []).extend(v)
     return out
 
 
@@ -360,6 +400,7 @@ def metrics(root):
         good = sum(1 for r in rows if r["ok"] and r["lost_keyframes"] == 0 and r["gap_s"] <= PERIOD + 0.3)
         m["B"] = {"total_ms": [round(r["total_ms"]) for r in rows], "lost_keyframes": [r["lost_keyframes"] for r in rows],
                   "gap_s": [round(r["gap_s"], 3) for r in rows], "good": good,
+                  "bytes": sorted({r["bytes"] for r in rows if r["bytes"]}),
                   **{k: v for k, v in b[0].items() if k != "rows"}}
         m["P3"] = (all(40 <= r["total_ms"] <= 200 for r in rows) and good >= 19
                    and abs(b[0]["others_p95_migrating_ms"] - b[0]["others_p95_baseline_ms"]) < 50)
@@ -367,7 +408,21 @@ def metrics(root):
         arms = {}
         for run in c:
             arms.setdefault(run["arm"], []).extend(run["cycles"])
+        spread = lambda xs: [min(xs), max(xs)]
         summary = {arm: {"e2e_p95_ms_median": statistics.median(x["e2e_p95_ms"] for x in cyc),
+                         "e2e_p95_ms_range": spread([x["e2e_p95_ms"] for x in cyc]),
+                         "e2e_p50_ms_range": spread([x["e2e_p50_ms"] for x in cyc]),
+                         "e2e_over_80ms_range": spread([x["e2e_over_80ms"] for x in cyc]),
+                         "batch_present_rate_range": spread([x["batch_present_rate"] for x in cyc]),
+                         "batch_absent_rate_range": spread([x["batch_absent_rate"] for x in cyc]),
+                         "batch_cycle_updates_range": spread([x["batch_cycle_updates"] for x in cyc]),
+                         "first_results": len([f for x in cyc for f in x["first_result_s"]]),
+                         "per_cycle": [{k: v for k, v in x.items() if k not in ("e2e_by_keyframe", "first_result_s")}
+                                       for x in cyc],
+                         "e2e_ms_median_by_keyframe": {k: statistics.median(v) * 1000 for k, v in sorted(
+                             merge_lists(x["e2e_by_keyframe"] for x in cyc).items()) if k <= 10},
+                         "server": {k: spread(v) if v else None for k, v in merge_lists(
+                             run["server"] for run in c if run["arm"] == arm).items()},
                          "e2e_p50_ms_median": statistics.median(x["e2e_p50_ms"] for x in cyc),
                          "first_result_s_median": statistics.median(f for x in cyc for f in x["first_result_s"]),
                          "first_result_s_max": max(f for x in cyc for f in x["first_result_s"]),
@@ -400,7 +455,7 @@ def main():
     parser.add_argument("--out", required=True)
     parser.add_argument("--url", default="ws://127.0.0.1:8780")
     parser.add_argument("--peer", default="ws://127.0.0.1:8781")
-    parser.add_argument("--arm", choices=["C0", "C1", "C2"])
+    parser.add_argument("--arm", choices=["C0", "C1", "C2", "C2P", "C2E"])
     parser.add_argument("--progress", help="part c: the batch job's progress file")
     parser.add_argument("--video", default="third_party/data/kitti360/kitti360.mp4")
     a = parser.parse_args()

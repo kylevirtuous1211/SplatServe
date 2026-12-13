@@ -4,7 +4,8 @@
 //
 // URL parameters: server=ws://localhost:8765, preview=1 (0 turns the pictures off),
 // previews=4 (how many users get a picture; every user still gets a row in the tables),
-// peers=ws://127.0.0.1:8766,... (SplatVisor: servers a session may be migrated to),
+// peers=ws://127.0.0.1:8766,... (SplatVisor: servers a session may be migrated to), token=<the server's
+// --control-token> (SplatVisor commands; without it the panel only shows),
 // measure=<s> with expect=<n> for G28's measurement: starts once n pictures are drawn (measure.ts).
 import { sparkline, HISTORY, type Spark } from './sparkline';
 import type { SsuStats } from './ssu-apply';
@@ -149,6 +150,7 @@ function onEvent(m: any) {
         case 'snapshot':
             for (const r of [...users.keys()]) removeUser(r);
             m.users.forEach(addUser);
+            visor.keepOnly(m.users.map((u: any) => u.rank));
             for (const u of m.users) visor.upsert(u);
             plannedLoad = m.load;
             if (m.profiles) void visor.refreshSnapshots();   // only the real server has SplatVisor
@@ -286,7 +288,10 @@ function setLive(text: string, cls: '' | 'live' | 'wait' | 'bad') {
 let control: WebSocket | null = null;
 function connect() {
     if (phase === 'done') return;
-    const ws = new WebSocket(`${SERVER}/control${PREVIEW ? '?preview=1' : ''}`);
+    const query = new URLSearchParams();
+    if (PREVIEW) query.set('preview', '1');
+    if (params.get('token')) query.set('token', params.get('token')!);   // a server started with --control-token
+    const ws = new WebSocket(`${SERVER}/control${query.size ? `?${query}` : ''}`);
     control = ws;
     ws.binaryType = 'arraybuffer';
     setLive('連線中', 'wait');

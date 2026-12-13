@@ -9,6 +9,8 @@
   3. decode_rgb on 512x288 and 640x360 JPEGs, and the live server's tensors_to / tensors_bytes on a StreamVGGT-like
      state (a dict of lists of (k, v) tuples, with None before the first frame).
   4. A StreamVGGT step that fails after writing to the caches leaves them empty, so the next keyframe starts over.
+  5. live_server.valid_offer: a point-map model's migration offer (no quality) is valid only on a server of that model,
+     and a StreamSplat offer (a finite quality; old servers send no model) only on a StreamSplat server.
 Prints RECON_GAUSSIANS_OK.
   docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:$PWD:ro" -w "$PWD" recon:05682bc-edd6d8c \\
     python -B probes/recon_gaussians_check.py
@@ -104,4 +106,13 @@ try:
 except RuntimeError:
     pass
 assert state == FailingSteps.new_state(None), "a failed StreamVGGT step leaves empty caches"
+
+offer = {"event": "offer", "profile": "M", "period": 1.0, "weight": 1.0, "state": "running", "next_keyframe": 3,
+         "next_release": 5.0, "bytes": 100}
+assert live_server.valid_offer({**offer, "model": "streamvggt", "quality": None}, "streamvggt")
+assert not live_server.valid_offer({**offer, "model": "streamvggt", "quality": 17.7}, "streamvggt")
+assert not live_server.valid_offer({**offer, "model": "cut3r", "quality": None}, "streamvggt")
+assert live_server.valid_offer({**offer, "quality": 17.7}, "streamsplat")
+assert not live_server.valid_offer({**offer, "quality": 17.7}, "cut3r")
+assert not live_server.valid_offer({**offer, "model": "streamsplat", "quality": None}, "streamsplat")
 print("RECON_GAUSSIANS_OK")

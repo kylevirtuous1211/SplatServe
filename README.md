@@ -103,7 +103,7 @@ ssh -N -L 8765:127.0.0.1:8765 -L 8766:127.0.0.1:8766 -L 8767:127.0.0.1:8767 <ser
 ```
 
 Each laptop then opens http://localhost:8765/, whose banner links the user page of each model: `user.html?server=ws://localhost:8765`, `8766` and `8767`.
-Only the StreamSplat server needs `--static`, because the pages reach the other two through `?server=`; `monitor.html?server=ws://localhost:8766` watches another server.
+Only the StreamSplat server needs `--static`, because the pages reach the other two through `?server=`; `monitor.html?server=ws://localhost:8766` watches another server, since `bench/live.sh` lets the pages from 8765 into the other two servers' `/control`.
 The new links need a fresh viewer build (`cd viewer && npm run build`).
 
 - StreamVGGT and CUT3R are point-map models that remember past frames (G37, G38).
@@ -116,6 +116,7 @@ The new links need a fresh viewer build (`cd viewer && npm run build`).
 - Suspend and snapshot were checked for every model, and a server refuses a snapshot or a migrating session from another model.
   Migration between two servers of the same point-map model, and hibernation of a point-map server, have not been run.
   `bench/live.sh` keeps each point-map model's snapshots in its own folder, `outputs/live/snapshots/<model>/`.
+- With the three servers up, 8766 is StreamVGGT's: a second StreamSplat server to migrate to goes on another port, e.g. `PORT=8768 NAME=splatserve-b bash bench/live.sh`, and `ws://127.0.0.1:8768` replaces `8766` in SplatVisor's migration examples below.
 - The quality on the user page (`--quality`, 17.7 dB by default) is StreamSplat's.
   No PSNR was measured for StreamVGGT or CUT3R, so their user pages show it as not measured.
 - Checked on 2026-12-12 (functional, not a measurement): each server alone, and the three together, served 2 headless users for 30 s with `probes/live_client.py` (LIVE_CLIENT_OK, no traceback).
@@ -131,16 +132,18 @@ SplatVisor gives each session the lifecycle a hypervisor gives a VM:
 | profile `S` / `M` / `L` | one keyframe every 2 / 1 / 0.5 s, weight 1 / 1 / 2 in `wfq`; admission counts the new rate (`/user?profile=L`, or resize while running) | vGPU profile, live resize |
 | pause / resume | no more keyframes; the state stays on the GPU; resume continues from it | pause |
 | suspend | the state moves to host memory and the GPU memory is returned; resume moves it back | suspend to RAM, ballooning |
-| auto-suspend | a page that goes to the background (`visibilitychange`) is suspended; back in front, it resumes or queues | idle reclaim |
+| `--auto-suspend` | off by default. A page that goes to the background (`visibilitychange`) is suspended; back in front, it resumes or queues, unless the operator changed its state meanwhile | idle reclaim |
 | `--overcommit` | a user who does not fit waits in a queue instead of a 4001 refusal; the oldest waiting session starts when room frees | overcommit with admission |
 | snapshot / restore | the state and the last result are saved to `--snapshots`; restore loads them into any session and sends the picture at once | VM snapshot |
 | evict | closes the session (4003) | destroy |
 | hibernate / wake | the whole server process leaves the GPU: NVIDIA's `cuda-checkpoint` copies every GPU allocation (model, CUDA graphs, paused sessions) to host memory and releases the GPU, while the CPU side keeps the sockets; a user joining wakes it. `--hibernate-after s` does it when no session has run for s seconds | VM suspend (transparent, the whole machine) |
 | preempt | `--preempt outputs/live/batch.pid`: a best-effort GPU job (`bench/batch.sh`, here StreamSplat over a clip, unmodified) runs only while the server hibernates; a user joining checkpoints the job off the GPU before the server wakes, and hibernating restores it | spot / preemptible VMs |
-| migrate | the session moves to another server process: the destination reserves room, the keyframe in flight finishes, the features are copied, and the browser reconnects there with a token; keyframe numbers and capture times continue | live migration (stop-and-copy) |
+| migrate | the session moves to another server process (on loopback, or one listed with `--peers ws://host:port`, since the browser and its camera follow): the destination reserves room, the keyframe in flight finishes, the features are copied, and the browser reconnects there with a token; keyframe numbers and capture times continue | live migration (stop-and-copy) |
 
 Sessions that are paused, suspended or queued do not count in the admission load.
-Commands come from the monitor's 工作階段 panel, from the user's own page (profile, idle), or from the CLI:
+Commands come from the monitor's 工作階段 panel, from the user's own page (profile, idle), or from the CLI.
+`/control` takes web pages only from the server's own origin (and vite's dev server, `--allow-origin` for others); for a demo where other people's browsers reach the port, start the server with `--control-token <secret>` and open `monitor.html?token=<secret>` (or `SPLATCTL_TOKEN=<secret> bash bench/splatctl.sh ...`); without the token, everything but `list` and `snapshots` is refused.
+A laptop that reaches the servers through `ssh -L` needs a tunnel for every server a session may move to, e.g. `-L 8765:127.0.0.1:8765 -L 8766:127.0.0.1:8766`; if the page cannot follow a migration, it says so and 連線 retries within 30 s.
 
 ```bash
 bash bench/live.sh --overcommit --static viewer/dist
@@ -173,10 +176,10 @@ The monitor offers 搬到… with `monitor.html?peers=ws://127.0.0.1:8766`.
   - hibernate is refused while a session runs; the monitor shows the server's state and has 整台休眠 / 喚醒.
 - Preemption, checked on 2026-12-11 (functional): with the server idle the batch job ran 22–23 updates/s and was the only process on the GPU; two users joining froze it in 1.14 s, and the server woke, 1.9 s in all before the first user was served; it did no update while the users were served (both got every result), and 10 s after they left it was restored in 0.69 s and continued at 22–23 updates/s. The monitor shows 批次工作 and its state.
 - Measured in G39 (LOG.md; runner `experiments/visor/run_G39_visor-costs.sh`, about 70 GPU minutes):
-  - suspend replies within 47 ms and the session's next result comes within 0.93 s of resume; the other users notice nothing;
+  - suspend replies within 47 ms and the session's next result comes within 0.93 s of resume; no other user was refused or got results out of order (their latency was not compared);
   - hibernate takes 1.0–1.1 s (2,312 MiB to no process) and wake 0.63–0.70 s; a user joining a hibernated server gets the first result 0.87 s later than on an awake one;
   - 20 migrations under load (16 other users): 58–128 ms each, no keyframe lost, the other users' p95 95.9 → 98.7 ms;
-  - preemption: the batch job does nothing while users are served and runs at its full rate otherwise (1,088 updates per 120 s cycle, against 2,414 when sharing), but the first user waits 3.1 s (1.45 s without a batch job) and the users' p95 is 109 ms (60 ms without, 115 ms sharing). The tail's cause is not yet tested.
+  - preemption: the batch job does nothing while users are served and runs at its full rate otherwise (1,088 updates per 120 s cycle, against 2,414 when sharing), but a joining user's first result comes after 3.1 s instead of 1.45 s and the users' p95 is 109 ms (60 ms without, 115 ms sharing). G40 found the tail's cause: the awake server ran `cuda-checkpoint --get-state` on the batch job every 0.5 s. Checking only when the state can change (`--batch-poll 0`, now the default) brings the users' p95 to 60 ms (58 ms without a batch job), with the batch job unchanged; the first result still comes after 3.1 s (1.65 s without).
 
 ## Browser viewer
 

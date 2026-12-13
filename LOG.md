@@ -2428,7 +2428,7 @@ Updates in the replay of G27 and G29, and in brackets the releases dropped at a 
 
 ---
 
-## G39 - SplatVisor's mechanisms on the live server: a session suspends in 47 ms and resumes by its next keyframe; the whole process leaves the GPU in 1.0-1.1 s (2,312 MiB to 0) and wakes in 0.63-0.70 s, which delays a joining user's first result by 0.87 s; a session migrates between two servers in 58-128 ms with no keyframe lost; preempting a batch job gives it the GPU only while nobody is served, at its full rate, but costs the first user 3.1 s and leaves a p95 tail of 109 ms (C0 60 ms)
+## G39 - SplatVisor's mechanisms on the live server: a session suspends in 47 ms and resumes by its next keyframe; the whole process leaves the GPU in 1.0-1.1 s (2,312 MiB to 0) and wakes in 0.63-0.70 s, which delays a joining user's first result by 0.87 s; a session migrates between two servers in 58-128 ms with no keyframe lost; preempting a batch job gives it the GPU only while nobody is served, at its full rate, but a joining user's first result comes after 3.1 s instead of 1.45 s, and the users' p95 is 109 ms (60 ms without a batch job)
 
 **Question.**
 PR #36 gives each user's session a VM's lifecycle on the live server (suspend, migrate) and takes the whole process off the GPU with NVIDIA's cuda-checkpoint (hibernate, preempting a best-effort job).
@@ -2436,21 +2436,23 @@ What does each cost the users, and what does it return?
 Two levels of reclaiming GPU memory are compared: suspend moves one session's features and knows what they are (application-aware); hibernate moves every allocation of the process without the code knowing (transparent).
 
 **Setup.**
-- Lane: exploratory; registered and approved on 2026-12-11 (plan in the runner's header), run the same evening on the RTX 6000 Ada, driver 595.91.07, cuda-checkpoint 595.91.07.
+- Lane: exploratory; registered and approved on 2026-12-11 (plan in the runner's header), run 2026-12-11 18:23-19:25Z (the first and last `smi.txt` samples).
+- Machine: the RTX 6000 Ada on host t-3dgs-01-linux, driver 595.91.07, cuda-checkpoint 595.91.07. The run directories did not record them: they are the host's (`nvidia-smi`, the loaded module and the installed packages are all 595.91.07, and the host has been up since 2026-11-03), and the runner now writes host, driver, commit and start/end UTC into each run's `meta.json`. G36 (#34) measured driver 595.112.07 on another machine.
 - Server: `bench/live.sh` defaults (OptD, ViT-S depth, round-robin, q8, 1 Hz, admission 0.89), a fresh server per run. Users: `probes/live_client.py` headless browsers on loopback.
 - A1: 8 users; one session suspended, resumed 5 s later, 10 times (ranks 0-7 in turn).
 - A2: an idle server hibernated and woken 10 times, 3 s apart; then 20 single-user joins, alternately to an awake and a hibernated server.
-- B: two servers with 8 users each, 60 s without migration, then a 17th user moved between them 20 times, 2.5-4.5 s apart (seed 39), so the command falls at random points of its period.
+- B: two servers with 8 users each, 60 s without migration, then a 17th user moved between them 20 times. Before each command the driver waits a drawn 2.5-4.5 s (seed 39), so the command falls at random points of its period; with the reply and 1 s for the browser to be admitted, commands were 3.6-5.3 s apart (mean 4.5 s).
 - C: cycles of 60 s with 4 users and 60 s without, 2 cycles per run, 3 runs per arm, arms interleaved. C0: no batch job. C1: `bench/batch.sh` (StreamSplat updates over the capacity clip, as fast as it can) runs throughout, sharing the GPU. C2: the same job with `--hibernate-after 10 --preempt`: it runs only while the server hibernates.
 - Contamination: a run with a GPU process other than its own server(s) and batch job, or a mean CPU busy above 25%, is rerun. Bug checks: live_client's protocol checks, no traceback, and in C2 no batch progress while users are admitted.
 - Deviations from the plan:
   - The runner's first pass stopped after A1 on a shell error in its log cleanup (`wait` on a killed logger under `set -e`); A1's outputs were complete and its contamination check was run by hand before the runner went on.
-  - C1's first two attempts were flagged contaminated by two runner faults, not by other work: the batch job's PID was not recorded (`docker inspect` finds a container's init, not its child, when the PID namespace is shared; now `docker top`), and PyTorch's default threads made the batch job alone spin about 24% of the 32 cores. The batch job now runs on 2 CPU threads (`torch.set_num_threads(2)`, `OMP_NUM_THREADS=2`): CPU busy 3.8%, the same 23 updates/s in a standalone check. Both attempts are kept as `c_C1_1_contaminated_*`; every reported run is clean.
+  - C1's first two attempts were flagged contaminated by two runner faults, not by other work: the batch job's PID was not recorded (`docker inspect` finds a container's init, not its child, when the PID namespace is shared; now `docker top`), and PyTorch's default threads made the batch job alone spin about 24% of the 32 cores. The batch job now runs on 2 CPU threads (`torch.set_num_threads(2)`, `OMP_NUM_THREADS=2`); a standalone check, not recorded in the outputs, showed it at the same 23 updates/s. Every clean C1 and C2 run had CPU busy under 25% (each run's `contamination.txt`). Both attempts are kept as `c_C1_1_contaminated_*`; every reported run is clean.
 
 **Command.**
 ```
 CUDA_CHECKPOINT=~/tools/cuda-checkpoint/cuda-checkpoint sg docker -c "bash experiments/visor/run_G39_visor-costs.sh"
-bash experiments/visor/run_G39_visor-costs.sh metrics      # outputs/visor/G39/metrics.json from the raw outputs
+bash experiments/visor/run_G39_visor-costs.sh metrics      # outputs/visor/G39/metrics.json from the raw outputs: every number
+                                                            # here but the machine line and the standalone thread check
 ```
 
 **Results.**
@@ -2462,43 +2464,99 @@ A. Reclaiming GPU memory at two levels.
 | command to done | 47 ms at most (reply) | 1,008-1,120 ms |
 | back | resume reply, next result within 0.93 s | wake 631-698 ms |
 | GPU memory returned | allocator: 24.6-28.1 MiB per suspend; nvidia-smi: 10-14 MiB (350 MiB at the first, when the cache was emptied) | nvidia-smi: 2,312 MiB to no process |
-| what the next user sees | nothing (the other 7 users keep their results) | admitted after 0.77 s instead of 0.005 s; first result 2.46 s instead of 1.60 s (medians, 10 joins each) |
+| the other users | none was refused or got results out of order (their latency was not compared) | admitted after 0.77 s instead of 0.005 s; first result 2.46 s instead of 1.60 s (medians, 10 joins each) |
 
 B. Live migration under load (20 migrations).
-- 58-128 ms from the command to the features loaded at the destination, 24.3 MiB copied each time.
+- 58-128 ms from the command to the features loaded at the destination, 25,512,764 bytes (24.3 MiB) copied each time.
 - No keyframe lost in any migration; the migrated user's results 0.953-1.061 s apart around each migration (the period is 1 s).
-- The other 16 users: e2e p95 95.9 ms without migration, 98.7 ms with migrations every 3.5 s; p50 54.5 and 55.6 ms.
+- The other 16 users: e2e p95 95.9 ms without migration, 98.7 ms while migrations ran every 4.5 s on average; p50 54.5 and 55.6 ms.
 
-C. Preempting a best-effort batch job (6 cycles per arm; medians over cycles).
+C. Preempting a best-effort batch job (6 cycles per arm, from 3 runs; median over cycles, then the range over cycles; first results: 24 joins per arm).
 
 | | C0 no batch | C1 sharing | C2 preempted |
 |---|---|---|---|
-| users' e2e p50 / p95 | 54.9 / 59.7 ms | 109.8 / 114.5 ms | 57.3 / 109.4 ms |
+| users' e2e p50 | 54.9 ms (53.0-56.2) | 109.8 ms (108.9-111.2) | 57.3 ms (54.7-58.4) |
+| users' e2e p95 | 59.7 ms (58.1-60.3) | 114.5 ms (113.7-116.0) | 109.4 ms (98.9-130.5) |
+| results over 80 ms | 0% | 100% | 7.6-9.7% |
 | connect to first result (median, max) | 1.45, 2.03 s | 1.71, 2.11 s | 3.14, 4.12 s |
-| batch updates/s while users are served | - | 17.9 | 0 (no progress line in any cycle) |
-| batch updates/s while nobody is | - | 22.0 | 22.8 |
-| batch updates per 120 s cycle | - | 2,414 | 1,088 |
+| batch updates/s while users are served | - | 17.9 (17.9-18.7) | 0 (no progress line in any cycle) |
+| batch updates/s while nobody is | - | 22.0 (21.8-22.2) | 22.8 (22.5-22.9) |
+| batch updates per 120 s cycle | - | 2,414 (2,404-2,445) | 1,088 (1,068-1,108) |
 | GPU memory peak | 2,882 MiB | 5,190 MiB | 2,886 MiB |
 
-- In C2 a join waits for the batch job to be checkpointed (1,125-1,217 ms) and the server to wake (1.81-2.00 s in all), then the usual 1.45 s to the first result; the batch job is restored 565-661 ms after the server hibernates.
-- C2's p50 is C0's, but its p95 is C1's: about one result in seven takes 83-141 ms, spread over the whole cycle and over all users, not only after the wake (per keyframe, C2's medians are 55-62 ms from keyframe 1 on).
+- In C2 a join waits for the batch job to be checkpointed (1,125-1,217 ms, the server's log) and the server to wake (1.81-2.00 s in all), so its first result comes 1.7 s later than in C0 (medians 3.14 and 1.45 s); the batch job is restored 565-661 ms after the server hibernates.
+- C2's p50 is C0's, but its p95 is close to C1's: 7.6-9.7% of results take over 80 ms, spread over the whole cycle and over all users, not only after the wake (per keyframe, C2's medians are 55-63 ms over keyframes 1-10).
   Not measured, a suspect: while awake the server runs `cuda-checkpoint --get-state` on the batch job every 0.5 s, a new process that loads the CUDA driver each time.
 
 **Predictions.**
 - P1 refuted in part: the suspend reply is at most 47 ms (≤ 100) and the next result comes within 0.93 s of the resume (≤ 1.2 s), but the allocator's drop is 24.6-28.1 MiB, outside 24.3 ± 1 MiB in 7 of 10 suspends (the other users' updates move the allocator between the two readings).
 - P2 holds: hibernate 1,008-1,120 ms (0.8-2.0 s), wake 631-698 ms (0.5-1.5 s), no process on the GPU while hibernated, the first result 0.87 s later than on an awake server (0.5-1.5 s).
 - P3 holds: 58-128 ms (40-200), 20 of 20 migrations with no keyframe lost and a gap ≤ 1.3 s, the other users' p95 2.8 ms higher (< 50).
-- P4 refuted: C1's p95 is 1.92 x C0's (≥ 1.5, holds) and the batch job runs at 1.04 x its standalone rate in C2 (≥ 0.9, holds), but C2's p95 is 1.83 x C0's (within ± 25% predicted) and its first result takes 3.14 s, up to 4.12 s (1-3 s predicted).
+- P4 refuted: C1's p95 is 1.92 x C0's (≥ 1.5, holds) and the batch job, while nobody is served, runs at 1.04 x its C1 rate in C2 (≥ 0.9, holds), but C2's p95 is 1.83 x C0's (within ± 25% predicted) and its first result takes 3.14 s, up to 4.12 s (1-3 s predicted).
 
 **What it means.**
 - Application-aware and transparent reclaiming are two different tools: suspend frees one session's 24 MiB in tens of milliseconds and nobody else notices; hibernate frees all 2.3 GB but only when nobody is served, and the next user pays 0.87 s.
 - Migration is cheap here because StreamSplat's state is small and does not change between keyframes: stop-and-copy fits inside one period, so pre-copy is not needed.
-- Preemption gives the idle GPU to a batch job at its full rate (1,088 updates per cycle, 45% of sharing's 2,414) without the users sharing the GPU with it, but in this implementation the users pay 3.1 s on their first result and a 109 ms tail.
+- Preemption gives the idle GPU to a batch job at its full rate (1,088 updates per cycle, 45% of sharing's 2,414) without the users sharing the GPU with it, but in this implementation a joining user's first result comes 1.7 s later, and the users' p95 is 109 ms.
   The tail is not a cost of preemption itself until the polling suspect is tested; that needs its own registered run.
 
 **Overturns.** Nothing earlier; G39 is the first measurement of PR #36's mechanisms. README's functional checks of 2026-12-11 are superseded by these numbers.
 
 **Files.** `experiments/visor/run_G39_visor-costs.sh`, `experiments/visor/g39.py`; raw outputs under `outputs/visor/G39/` (untracked).
+
+---
+
+## G40 - The users' tail under preemption in G39 was the awake server asking cuda-checkpoint for the batch job's state every 0.5 s: asking only when the state can change brings the users' p95 back to 60 ms (58 ms without a batch job, 125 ms with the 0.5 s checks), with the batch job still frozen while users are served and at full rate otherwise
+
+**Question.**
+In G39's C2 the users' p50 matched no batch job, but their p95 was 109 ms against 60 ms, with slow results spread over the whole cycle.
+The suspect: while awake, `auto_hibernate()` ran `cuda-checkpoint --get-state` on the batch job every 0.5 s, a new process each time.
+Does asking only when the state can change remove the tail?
+
+**Setup.**
+- Lane: exploratory; registered and approved on 2026-12-12 (plan in the runner's header), run 2026-12-12 06:24-09:15Z on the RTX 6000 Ada, host t-3dgs-01-linux, driver 595.91.07 (the host's, as in G39; this runner did not yet write `meta.json`).
+- The one change: `--batch-poll s` in `bench/live_server.py`. 0.5 is G39's behaviour (`set_batch()` every 0.5 s while awake); 0 reads the PID file every 0.5 s and runs cuda-checkpoint only when the PID changes, at hibernate and at wake. `list` reports `batch_queries`, the number of cuda-checkpoint runs on the batch job.
+- As G39's part C: `bench/live.sh` defaults, a fresh server per run; cycles of 60 s with 4 users and 60 s without, 2 cycles per run, 3 runs per arm, arms interleaved. C0: no batch job. C2P: `--hibernate-after 10 --preempt --batch-poll 0.5`. C2E: the same with `--batch-poll 0`.
+- Bug checks: live_client's protocol checks, no traceback, no batch progress while users are served, C2E's batch job preempted and restored in every run, and C2E with fewer than 10 cuda-checkpoint runs per cycle.
+- Deviation: C0_3's first attempt ran beside another job's CPU work (CPU busy 57%) and was redone after a 2 h wait for the CPUs; kept as `c_C0_3_contaminated_2`. Every reported run is clean (CPU busy 1.7-9.4%).
+- Before the run, a functional check (not a measurement) showed the batch job frozen and restored under both settings, and 2 vs 18 cuda-checkpoint runs in 10 s awake.
+
+**Command.**
+```
+CUDA_CHECKPOINT=~/tools/cuda-checkpoint/cuda-checkpoint sg docker -c "bash experiments/visor/run_G40_preempt-polling.sh"
+bash experiments/visor/run_G40_preempt-polling.sh metrics      # outputs/visor/G40/metrics.json (experiments/visor/g40.py)
+```
+
+**Results** (6 cycles per arm; median over cycles, range over cycles in brackets; first results: 24 joins per arm).
+
+| | C0 no batch | C2P checks every 0.5 s | C2E checks on change |
+|---|---|---|---|
+| users' e2e p50 | 53.7 ms (52.5-56.3) | 57.7 ms (55.5-58.5) | 55.3 ms (54.0-57.0) |
+| users' e2e p95 | 57.9 ms (57-60) | 124.8 ms (100-136) | 60.0 ms (59-61) |
+| results over 80 ms | 0% (0-0.4%) | 9.3% (7.5-11.1%) | 0.2% (0-0.4%) |
+| cuda-checkpoint runs per cycle | - | 187-202 | 4 |
+| connect to first result (median, max) | 1.65, 2.03 s | 3.12, 3.89 s | 3.07, 4.12 s |
+| batch updates/s while users are served | - | 0 | 0 |
+| batch updates/s while nobody is | - | 22.7 | 23.0 |
+| batch updates per 120 s cycle | - | 1,085 | 1,096 |
+
+- C2P reproduces G39's tail (p95 125 against G39's 109 ms; 9% of results over 80 ms against 8-10%).
+- With the checks only on change, the tail is gone: C2E's p95 is within 2 ms of C0's, and its 4 cuda-checkpoint runs per cycle are the preempt at the first join and the restore after the last leave (each a get-state and a toggle).
+- The first-result cost of preemption is unchanged (3.07 against 3.12 s; C0 1.65 s): it is the freeze of the batch job and the wake, not the checks.
+
+**Predictions.**
+- P1 holds: C2E's p95 is 1.04 x C0's (≤ 1.25; refuted at ≥ 1.6).
+- P2 holds: C2P's p95 is 2.15 x C0's (≥ 1.5), so G39's tail reproduced and P1 explains it.
+- P3 holds: no batch progress while users are served in C2E; while nobody is, it runs at 1.01 x C2P's rate (≥ 0.9); the first-result median differs by 0.05 s (≤ 0.5).
+
+**What it means.**
+- Preemption itself does not slow the users down; their only cost is the first result, 1.4 s later (3.07 against 1.65 s), the batch job's freeze plus the server's wake.
+- How cuda-checkpoint is driven matters: one extra process every 0.5 s doubled the users' p95. Why a get-state on another process delays this one's updates is not measured here.
+- `--batch-poll 0` becomes the default (G39's runner now passes `--batch-poll 0.5` to keep its C2 as it ran).
+
+**Overturns.** Nothing; it explains G39's P4 tail (still refuted as registered).
+
+**Files.** `experiments/visor/run_G40_preempt-polling.sh`, `experiments/visor/g40.py` (with `g39.py`'s part C); raw outputs under `outputs/visor/G40/` (untracked).
 
 ---
 

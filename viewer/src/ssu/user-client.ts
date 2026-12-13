@@ -300,6 +300,7 @@ document.addEventListener('visibilitychange', () => {
 // server admits the session.
 function connect(resume?: string) {
     if (ws && !resume) return;
+    retryResume = undefined;
     const old = resume ? ws : null;
     setConn(resume ? '搬移中' : '連線中', 'wait');
     // weight=<n> is passed to the server (#28: with --policy wfq --allow-weight this user gets n shares of the GPU, G32)
@@ -307,6 +308,7 @@ function connect(resume?: string) {
     const query = new URLSearchParams(resume ? { resume } : { profile });
     if (weight && !resume) query.set('weight', weight);
     const socket = new WebSocket(`${server}/user?${query}`);
+    let admitted = false;
     ws = socket;
     socket.binaryType = 'arraybuffer';
     $('connect').textContent = '中斷';
@@ -321,6 +323,7 @@ function connect(resume?: string) {
             return;
         }
         if (m.event === 'admitted') {
+            admitted = true;
             if (old) { old.onclose = null; old.close(1000); }
             rank = m.rank;
             setConn(`已加入 · user ${rank}`, 'live');
@@ -348,6 +351,14 @@ function connect(resume?: string) {
         ws = null; rank = -1; sessionState = '';
         $('s-state').textContent = '–';
         $('state-note').hidden = true;
+        if (resume && !admitted) {   // the session moved to a server this browser cannot reach
+            const port = server.match(/:(\d+)$/)?.[1] ?? '8766';
+            setConn('搬移後連不上新 server', 'bad');
+            $('state-note').textContent = `工作階段搬到了 ${server.replace(/^wss?:\/\//, '')}，但這台電腦連不到它。用 ssh 轉 port 時要多轉一個：-L ${port}:127.0.0.1:${port}，30 秒內按「連線」就能接回去。`;
+            retryResume = resume;
+            $('state-note').hidden = false;
+            old?.close(1000);
+        }
         $('connect').textContent = '連線';
         // the server may not be up yet; a refusal (4001 full, 4002 bad weight) would only repeat
         if (MEASURE && phase !== 'done' && e.code !== 4001 && e.code !== 4002) setTimeout(connect, 2000);
@@ -359,7 +370,8 @@ function showConfig(period: number, quality: number | null) {
     $('s-quality').textContent = quality == null ? '未量測' : `${quality.toFixed(1)} dB`;
 }
 
-$('connect').onclick = () => { if (ws) ws.close(1000); else connect(); };
+let retryResume: string | undefined;   // a migration this browser could not follow: 連線 tries it again (30 s)
+$('connect').onclick = () => { if (ws) ws.close(1000); else { const r = retryResume; retryResume = undefined; connect(r); } };
 
 window.addEventListener('message', (e: MessageEvent) => {
     if (e.origin !== window.location.origin || e.source !== viewer.contentWindow) return;

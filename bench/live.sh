@@ -40,7 +40,9 @@ case $MODEL in
   cut3r) SRC=$(readlink -m third_party/TTT3R/src) WEIGHTS=cut3r/cut3r_512_dpt_4_64.state_dict.pt PORT=${PORT:-8767} ;;
   *) echo "--model must be streamsplat, streamvggt or cut3r, not $MODEL"; exit 2 ;;
 esac
-# One repository's src/ per container: StreamVGGT and TTT3R both ship top-level dust3r and croco packages
+# One repository's src/ per container: StreamVGGT and TTT3R both ship top-level dust3r and croco packages.
+# The monitor page comes from the StreamSplat server's port (monitor.html?server=ws://localhost:8766), so /control
+# here admits that origin too.
 WEIGHTS=$(readlink -m "third_party/weights/$WEIGHTS")
 [ -d "$SRC" ] && [ -f "$WEIGHTS" ] || { echo "$SRC or $WEIGHTS is missing (./reproduce.sh setup, then build)"; exit 1; }
 exec docker run --rm --init --name "${NAME:-splatserve-live-$MODEL}" --gpus all --network host --ipc=host \
@@ -48,4 +50,5 @@ exec docker run --rm --init --name "${NAME:-splatserve-live-$MODEL}" --gpus all 
   -v "$REPO:$REPO:ro" -v "$REPO/outputs:$REPO/outputs" -v "$SRC:$SRC:ro" -v "$WEIGHTS:$WEIGHTS:ro" \
   -v "$VIDEO:$VIDEO:ro" "${EXTRA[@]}" -w "$REPO" "${RECON_IMAGE:-recon:05682bc-edd6d8c}" \
   python -O bench/live_server.py --model "$MODEL" --weights "$WEIGHTS" --port "$PORT" --video "$VIDEO" \
-  --snapshots "outputs/live/snapshots/$MODEL" "${ARGS[@]}"
+  --snapshots "outputs/live/snapshots/$MODEL" --allow-origin http://localhost:8765 --allow-origin http://127.0.0.1:8765 \
+  "${ARGS[@]}"
