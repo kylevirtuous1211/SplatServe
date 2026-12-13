@@ -2904,15 +2904,17 @@ Registered in plan mode and approved on 2026-12-12, with an approved amendment b
 
 **Setup.**
 - Lane: exploratory; the registration is in the runner header.
-- Where: the registration's fallback, this lab's RTX 6000 Ada with driver 595.112.07, under Docker (`--ipc=host --pid=host`), between 01:00 and 06:00 Asia/Taipei, because the nano4 smoke job failed on the H200 (below).
+- Where: the registration's fallback, this lab's RTX 6000 Ada with driver 595.112.07 (about 14% slower since 9 December, G36), under Docker (`--ipc=host --pid=host`), between 01:00 and 06:00 Asia/Taipei, because the nano4 smoke job failed on the H200 (below).
   These numbers are the Ada's and are compared only with arms on the same card; the predictions were estimates for the H200.
 - Tenants: `bench/tenant_loop.py`, the live server's engines (StreamSplat: ViT-S depth, OptD, CUDA graphs; StreamVGGT: W = 9, three heads, 518x294), on the KITTI-360 clip played back and forth, updating back to back for 180 s from a common go; only updates that end 5-175 s after go count.
   After each update a tenant encodes the result as SSU1 q8 and checks it, outside the timed span.
 - Arms, nine per repeat, two repeats on one card, the second in reverse order: `solo-ss`, `solo-ss-mps` (MPS at 100%), `solo-vggt`, `solo-vggt-cap25`, `solo-vggt-cap50`, `ts` (both tenants, no MPS), `mps` (both, MPS, no cap), `cap25` and `cap50` (`mps` with the heavy tenant at 25% or 50% of the SMs).
 - Run 2026-12-13 17:12-19:03Z (01:12-03:03 Asia/Taipei) at 46cfab4 (every `meta.json`, not dirty), StreamSplat @ 5d686e9, StreamVGGT @ 05682bc, in the Docker images the nano4 SIFs were built from.
+  Before this branch was pushed, its history was rewritten to replace the nano4 user name in the runner's nano4 paths with a placeholder, so the run commit is 0ab744e here; its files are identical to 46cfab4's apart from that string, which the local path does not read.
   Five times, once before the first run and before four others, the runner waited 10 minutes for a quiet CPU (a 1-minute load average below 8), as the local hygiene asks; no run was marked contaminated, redone or aborted.
 - Bug checks, all passed: MPS attached in every MPS arm (both tenants are clients of our daemon, typed M+C) and absent elsewhere (typed C); the cap binds (`solo-vggt-cap25` at 0.58x and `solo-vggt-cap50` at 0.84-0.85x of `solo-vggt`'s rate, gate below 0.90); only our processes on the GPU; one card and driver over all runs; both tenants exit 0 with finite outputs and overlap for at least 170 s; provenance.
-- After the runs, 01a314a moved the nano4 user name out of the runner into `G41_NANO_USER`; it touches only the nano4 subcommands, not the local path that produced these numbers.
+- After the runs, daffedd moved the nano4 user name out of the runner into `G41_NANO_USER`; it touches only the nano4 subcommands, not the local path that produced these numbers.
+  The merge e6bbf41 then brought PR #36's changes to the frozen `bench/live_server.py`; they are all in its `Server` class, module helpers for it and the command line, and the `Engine` class and frame size `bench/tenant_loop.py` uses are unchanged, so rerunning at the branch tip measures the same path.
 
 **Command.**
 ```
@@ -2938,7 +2940,7 @@ Each cell gives the two repeats (one value when they agree to the shown digits);
 - **The problem exists (D1 holds)**: without a cap the heavy tenant makes the light tenant's update 1.48x slower under time-slicing and 1.73-1.74x under MPS, in both repeats.
 - **The cap does not help enough (D2 fails)**: under `cap25` the light tenant's update is 1.41x, 0.952 and 0.955 of the better uncapped mode (time-slicing); the registration needed 0.85 or less.
   So, as registered, this is a negative result: none of the GPU layer's three modes protects the light tenant here, and the capacity run is not registered.
-- Reported, not a criterion: against its matched control `mps`, the cap does shorten the light tenant's update (1.41 against 1.73-1.74x, 0.81), but time-slicing without MPS already gets within 5% of it.
+- Reported, not a criterion: against its matched control `mps`, the cap does shorten the light tenant's update (1.41 against 1.73-1.74x, 0.81-0.82), but it is only 4.5-4.8% shorter than under time-slicing without MPS.
   The light tenant's p95, reported only, is lowest under `cap25` (70.2-70.3 ms against 86.4-88.1 without a cap).
 - The cap's price falls on the heavy tenant: 0.285 of its rate alone under `cap25`, against 0.37 under time-slicing and 0.54-0.55 under MPS.
 - MPS against time-slicing, the sentence the roadmap asked for: S_mps - S_ts is +0.113 and +0.119, above 0.05, so on this card and pair MPS adds normalised throughput over time-slicing; all of it goes to the heavy tenant (0.54-0.55 of alone against 0.37), while the light tenant loses (11.83-11.96 against 13.01-13.06 updates/s).
@@ -2947,11 +2949,12 @@ Each cell gives the two repeats (one value when they agree to the shown digits);
 **Null.**
 `solo-ss` for every co-location arm (another tenant or not, one factor), interleaved in each repeat; `mps` for `cap25` (the cap or not); `ts` against `mps` differs only in MPS.
 F = 1 is rejected in every co-location arm.
+The registration's second null, equal F among the modes, is rejected too (reported, not a decision): `mps` is 0.24-0.26 above `ts` and `cap25` 0.07 below it, against at most 0.016 between the repeats of one arm.
 
 **Against the thresholds and predictions registered in the runner header.**
 - D1, min(F_ts, F_mps) >= 1.15: **holds** (1.482, 1.479).
 - D2, F_cap25 <= 0.85 x min(F_ts, F_mps): **fails** (0.952, 0.955).
-- P1, alone on the H200, StreamSplat 25-45 ms and StreamVGGT 40-70 ms per update: **refuted** on the Ada (47.3 and 79.7-80.5 ms), a prediction for another card.
+- P1, alone on the H200, StreamSplat 25-45 ms and StreamVGGT 40-70 ms per update: **not tested**; it is an estimate for the H200, and the fallback's numbers are not compared with the H200 (on the Ada: 47.3 and 79.7-80.5 ms).
 - P2, F_ts and F_mps both 1.7-2.3, less than 0.15 apart: **refuted**; F_mps is inside (1.73-1.74), F_ts below (1.48), 0.25-0.26 apart.
 - P3, F_cap25 1.15-1.5, F_cap50 1.3-1.8, the heavy tenant under `cap25` at 0.3-0.6 of alone: **refuted** by the last part only (0.285); both F are inside (1.41, 1.54).
 - P4, S_ts 0.90-1.02, S_mps 0.95-1.10, S_mps - S_ts 0.00-0.08: **refuted** (S_ts 1.019-1.024, S_mps 1.132-1.143, 0.113-0.119 apart).
@@ -2969,11 +2972,12 @@ nano4: the first smoke submission pended on its partition's minimum GPU count an
 Here: 01:02-03:03 Asia/Taipei, about 50 minutes of it the quiet-CPU waits; the lab's own GPU, no charge.
 
 **What it overturns.**
-- Nothing is withdrawn, and no row is added to the refuted-claims index.
-- G31 found an MPS cap protecting normal users as well as round-robin, with two StreamSplat processes in one software environment on this card, where two processes without a cap made StreamSplat's update 2.06-2.13x slower.
+- Nothing earlier is withdrawn; this entry's refuted predictions P2, P3 and P4 enter the refuted-claims index.
+- G31 found an MPS cap protecting normal users as well as round-robin, with two StreamSplat processes in one software environment on an RTX 6000 Ada (2026-12-03), where two processes without a cap made StreamSplat's update 2.06-2.13x slower.
   With StreamVGGT as the heavy tenant in another environment, time-slicing alone costs the light tenant only 1.48x and a 25% cap brings that to 1.41x, so G31's margin of the cap over the uncapped modes does not carry over to this pair; the two setups also differ in load (G31: users at 1 keyframe per second against an SLO; here both tenants back to back).
-- G26 found that MPS admitted no more users than time-slicing for StreamSplat processes on this card; with two different tenants, MPS adds 0.11-0.12 of normalised throughput here. Both hold in their own scope; why this pair overlaps better under MPS is not tested.
-- For the report: across software environments only the GPU layer is left, and on this card it does not keep the light tenant's update within the registered 15% of the best uncapped mode.
+- G26 found that MPS admitted no more users than time-slicing for split StreamSplat servers on an RTX 6000 Ada (2026-12-01), at 1 keyframe per second per user; back to back its split servers ran 0.94-0.965x one process's rate under MPS against 0.917x under time-slicing.
+  Here, with two different tenants back to back, MPS adds 0.11-0.12 of normalised throughput over time-slicing. Both hold in their own scope; why MPS gives this pair more is not tested.
+- For the report: across software environments only the GPU layer is left, and on this card the cap does not shorten the light tenant's update by the registered 15% below the best uncapped mode (0.952-0.955 of time-slicing).
 - Not tested: the H200 (the smoke job failed); caps other than 25% and 50%; users at 1 keyframe per second with an SLO (the capacity run); the cause of the cuDNN failure under MPS on the H200.
 
 ---
@@ -3025,3 +3029,6 @@ Here: 01:02-03:03 Asia/Taipei, about 50 minutes of it the quiet-CPU waits; the l
 | A trimmed StreamVGGT cache, once full, runs within 10% of the untrimmed fit at frame W + 2 (G37 P4) | G37 | 6 of 10 runs within; W = 4 at +13.4% and +11.0%, W = 9 r1 at -13.4%, W = 16 r1 at -12.0%; none beyond 25%. t(W) excludes the trim by definition; the trim costs 1.06-12.56 ms, 1.3-6.0% of t(W). |
 | At 518x294, t(W) = a + b (W + 2) with a in 50-130 ms (G37 P5) | G37 | a = 49.8 ms from the two repeats' mean, 0.2 ms below; by repeat 46.9 ms in the quiet r2 (3.1 ms below) and 52.8 ms in r1, which includes the CPU-loaded `w4-294_r1`. b = 2.32-2.47 ms per frame and c(W), to the byte, held. |
 | The untrimmed StreamVGGT run at 518x392, the authors' setting, reaches frame 200 at about 31 GB allocated, within the 48 GB card (plan `misty-painting-summit`, memory bound) | G37 | Both repeats ran out of memory at frame 192: 30.96 GB allocated at frame 191 (about 32 GB at frame 200 by extrapolation) and 50.17 GB reserved; why the reserve grew that far was not tested. |
+| Without a cap, the heavy tenant makes the light tenant's update 1.7-2.3x slower under both time-slicing and MPS, the two less than 0.15 apart (G41 P2) | G41 | 1.48x under time-slicing and 1.73-1.74x under MPS, 0.25-0.26 apart, on the RTX 6000 Ada fallback (the prediction was for the H200). |
+| Under a 25% cap the heavy tenant keeps 0.3-0.6 of its rate alone (G41 P3) | G41 | 0.285; the light tenant's F under the 25% and 50% caps (1.41, 1.54) were inside their ranges. |
+| MPS gives the pair 0.00-0.08 more normalised throughput than time-slicing, with S_ts 0.90-1.02 and S_mps 0.95-1.10 (G41 P4) | G41 | +0.113 and +0.119; S_ts 1.019-1.024, S_mps 1.132-1.143. |
