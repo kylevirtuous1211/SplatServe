@@ -74,7 +74,7 @@ export function banner() {
             clearInterval(timer);
             el.style.color = 'var(--ink-1)';
             const end = performance.now() + seconds * 1000;
-            const tick = () => { el.textContent = `${label}：剩 ${Math.max(0, Math.ceil((end - performance.now()) / 1000))} 秒`; };
+            const tick = () => { el.textContent = `${label}: ${Math.max(0, Math.ceil((end - performance.now()) / 1000))} s left`; };
             tick();
             timer = window.setInterval(tick, 250);
         },
@@ -101,4 +101,4 @@ export function guardVisibility(active: () => boolean, interrupt: () => void, re
     });
 }
 
-export const INTERRUPTED_TEXT = '分頁被遮住或切走，這次不算；切回來後會自動重新暖機';
+export const INTERRUPTED_TEXT = 'The tab was hidden or left, so this run does not count; it warms up again when you come back';

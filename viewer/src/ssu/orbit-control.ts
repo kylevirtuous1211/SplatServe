@@ -132,10 +132,10 @@ export function addOrbitBar(orbit: OrbitControl): HTMLElement {
     const bar = document.createElement('div');
     bar.className = 'orbit-bar';
     bar.innerHTML = `
-        <button data-v="front" title="StreamSplat 的原始視角（1 或雙擊）">正面</button>
-        <button data-v="side" title="從左側看深度（2）">側面</button>
-        <button data-v="top" title="從上方看深度（3）">俯視</button>
-        <span>拖曳旋轉 · 右鍵或 Shift 拖曳平移 · 滾輪縮放 · 雙擊重設</span>`;
+        <button data-v="front" title="StreamSplat's original view (1 or double-click)">Front</button>
+        <button data-v="side" title="Depth seen from the left (2)">Side</button>
+        <button data-v="top" title="Depth seen from above (3)">Top</button>
+        <span>Drag to rotate · right-drag or Shift-drag to pan · scroll to zoom · double-click to reset</span>`;
     const style = document.createElement('style');
     style.textContent = `
         .orbit-bar { position: fixed; left: 8px; bottom: 8px; display: flex; gap: 4px; align-items: center;
