@@ -8,12 +8,12 @@
   <style>
     .view::before { content: "等待預覽…"; }
     .view.nopreview::before { content: "預覽關閉（server 沒有轉送畫面）"; }
-    #empty { color: var(--ink-3); padding: 40px; text-align: center; border: 1px dashed var(--line); border-radius: 8px; grid-column: 1 / -1; }
+    #empty { color: var(--ink-3); padding: 48px; text-align: center; border-radius: 20px; box-shadow: var(--well); grid-column: 1 / -1; }
     .row.lat { grid-template-columns: 62px 1fr 58px 58px 52px; }
     .row.thr { grid-template-columns: 62px 1fr 64px 48px; }
-    .meter { height: 8px; border-radius: 4px; background: var(--grid); overflow: hidden; margin-top: 8px; }
-    .meter > div { height: 100%; background: var(--neutral-line); }
-    .banner { display: none; margin: 12px 20px 0; padding: 8px 12px; border: 1px solid var(--critical); border-radius: 6px; color: var(--critical); }
+    .meter { height: 12px; border-radius: 6px; padding: 2px; box-shadow: var(--pressed); margin-top: 10px; }
+    .meter > div { height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--accent), var(--accent-deep)); }
+    .banner { display: none; margin: 0 28px 16px; padding: 10px 16px; border-radius: 14px; box-shadow: var(--pressed); color: var(--critical); font-weight: 600; }
   </style>
 </head>
 <body>
@@ -55,7 +55,7 @@
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><span class="card-title">端到端延遲</span><span class="c" style="margin-left:auto;color:var(--ink-3);font-size:12px">SLO p95 ≤ 1 s</span></div>
+        <div class="panel-head"><span class="card-title">端到端延遲</span><span class="badge" style="color:var(--ink-2)">SLO p95 ≤ 1 s</span></div>
         <div class="card-body">
           <div class="rows" id="lat-rows">
             <div class="row lat head"><span>使用者</span><span>近 60 張</span><span class="num">p50</span><span class="num">p95</span><span class="num"></span></div>

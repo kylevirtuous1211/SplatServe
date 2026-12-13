@@ -54,21 +54,22 @@ export class VisorPanel {
         const style = document.createElement('style');
         style.textContent = `
           .row.visor { grid-template-columns: 62px 1fr 52px; align-items: center; height: auto; padding: 6px 0; row-gap: 6px; }
-          .visor .ops { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; }
+          .visor .ops { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; padding: 4px 2px; }
           .visor .ops select { flex: 1; min-width: 0; }
-          .visor .ops button, .visor select { font: inherit; font-size: 12px; padding: 2px 6px; border-radius: 4px;
-            border: 1px solid var(--line); background: var(--bg-2, transparent); color: var(--ink); cursor: pointer; }
-          .visor .ops button:disabled { opacity: 0.4; cursor: default; }
-          .visor .st { font-size: 12px; padding: 1px 6px; border-radius: 9px; border: 1px solid var(--line); white-space: nowrap; }
-          .visor .st.ok { color: var(--good); border-color: var(--good); }
-          .visor .st.warn { color: var(--warning); border-color: var(--warning); }
+          .visor .ops button, .visor select { font: inherit; font-size: 12px; height: 28px; padding: 0 10px; border-radius: 9px;
+            border: 0; background: var(--page); box-shadow: var(--raised-sm); color: var(--ink-1); cursor: pointer; }
+          .visor .ops button:active { box-shadow: var(--pressed); }
+          .visor .ops button:disabled { opacity: 0.45; cursor: default; box-shadow: var(--pressed); }
+          .visor .st { font-size: 12px; font-weight: 600; padding: 2px 9px; border-radius: 10px; box-shadow: var(--pressed); white-space: nowrap; }
+          .visor .st.ok { color: var(--good); }
+          .visor .st.warn { color: var(--warning); }
           .visor .st.idle { color: var(--ink-3); }
           .visor .msg.bad { color: var(--critical); }
           .visor .msg:empty { display: none; }
           .visor .server-line { display: flex; align-items: center; gap: 8px; font-size: 13px; padding-bottom: 8px;
             border-bottom: 1px solid var(--grid); margin-bottom: 4px; }
           .visor .server-line[hidden] { display: none; }
-          .visor .server-line .ops { display: flex; gap: 4px; }`;
+          .visor .server-line .ops { display: flex; gap: 8px; padding: 4px 2px; }`;
         document.head.appendChild(style);
     }
 

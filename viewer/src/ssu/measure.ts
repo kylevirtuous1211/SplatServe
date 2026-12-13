@@ -63,9 +63,9 @@ export function snapshotStats(stats: SsuStats) {
 // A small card in the corner that says what the measurement is doing.
 export function banner() {
     const el = document.createElement('div');
-    el.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:20;padding:10px 14px;border-radius:8px;'
-        + 'background:#2d333b;border:1px solid var(--line);color:var(--ink-1);font:13px var(--sans);'
-        + 'box-shadow:0 4px 12px rgba(0,0,0,.3);font-variant-numeric:tabular-nums';
+    el.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:20;padding:12px 16px;border-radius:14px;'
+        + 'background:var(--page);color:var(--ink-1);font:13px var(--sans);'
+        + 'box-shadow:var(--raised);font-variant-numeric:tabular-nums';
     document.body.appendChild(el);
     let timer = 0;
     return {
