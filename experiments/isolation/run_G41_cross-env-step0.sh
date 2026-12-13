@@ -98,9 +98,9 @@
 # Cost: smoke <= 0.5 GPU hours, main <= 1.75, together <= 2.25 GPU hours (135 SU), a fifth of this week's 12 hours.
 # Every job's cost is reported as the nano4 rules ask. Outputs: outputs/isolation/G41/{smoke,r1,r2}/<arm>/ and
 # outputs/isolation/G41/metrics.json (the fallback: outputs/isolation/G41/local/), untracked. nano4:
-# /home/NANO4_USER/splatserve/g41-cross-env-step0/ (the clean checkout, sbatch scripts, manifests/job.yaml) and
-# /work/NANO4_USER/splatserve/g41-cross-env-step0/ (outputs, logs, tmp), delete_after_utc 2026-12-15T12:00:00Z (deleted
-# once the results are back here and checked); shared assets in /work/NANO4_USER/splatserve/_shared/ (the two SIFs,
+# /home/<user>/splatserve/g41-cross-env-step0/ (the clean checkout, sbatch scripts, manifests/job.yaml) and
+# /work/<user>/splatserve/g41-cross-env-step0/ (outputs, logs, tmp), delete_after_utc 2026-12-15T12:00:00Z (deleted
+# once the results are back here and checked); shared assets in /work/<user>/splatserve/_shared/ (the two SIFs,
 # the StreamSplat clone and weights, the StreamVGGT clone and weights, the DINOv2 and VGG caches, the clip; about 22 GB),
 # delete_after_utc 2026-12-26T12:00:00Z.
 # Frozen: this runner, experiments/isolation/g41.py, bench/tenant_loop.py, bench/live_server.py,
@@ -154,7 +154,7 @@
 # staged to nano4); StreamVGGT ready after 16 s, 79.0 ms; both exited 0 and nvidia-smi typed each C. The metrics and
 # checks pass probes/g41_metrics_check.py on synthetic runs.
 #
-# Usage: G41_SIF_DIR=<dir> G41_ACCOUNT=<project> bash experiments/isolation/run_G41_cross-env-step0.sh stage
+# Usage: G41_SIF_DIR=<dir> G41_ACCOUNT=<project> G41_NANO_USER=<user> bash experiments/isolation/run_G41_cross-env-step0.sh stage
 #                                                                               (copy to nano4, job.yaml)
 #        bash experiments/isolation/run_G41_cross-env-step0.sh smoke | submit   (the 30-minute job | the main job)
 #        bash experiments/isolation/run_G41_cross-env-step0.sh fetch            (results back, sha256 checked, cost)
@@ -170,9 +170,10 @@ G41=experiments/isolation/g41.py
 OUT=$(realpath -m "${G41_OUT:-outputs/isolation/G41}")
 MANIFEST=$OUT/nano4/job.yaml
 JOB=g41-cross-env-step0
-NANO_HOME=/home/NANO4_USER/splatserve/$JOB
-NANO_WORK=/work/NANO4_USER/splatserve/$JOB
-NANO_SHARED=/work/NANO4_USER/splatserve/_shared
+export G41_NANO_USER=${G41_NANO_USER:-}  # the nano4 user, kept out of the tracked runner; every nano4 subcommand needs it
+NANO_HOME=/home/$G41_NANO_USER/splatserve/$JOB
+NANO_WORK=/work/$G41_NANO_USER/splatserve/$JOB
+NANO_SHARED=/work/$G41_NANO_USER/splatserve/_shared
 DELETE_JOB=2026-12-15T12:00:00Z
 DELETE_SHARED=2026-12-26T12:00:00Z
 SS_COMMIT=5d686e9f5869207055802721eb736f977d1539ef
@@ -286,7 +287,7 @@ stage() {
   } > "$STAGING/shared.sha256"
   "$PY" - "$MANIFEST" "$STAGING" "$(git rev-parse HEAD)" "$(pins)" "$JOB" "$NANO_HOME" "$NANO_WORK" "$NANO_SHARED" \
     "$DELETE_JOB" "$DELETE_SHARED" "$ACCOUNT" "$ARMS" "$R_SUMS" "$(now)" <<'EOF'
-import hashlib, json, sys
+import hashlib, json, os, sys
 from pathlib import Path
 digest = lambda name: hashlib.sha256(Path(name).read_bytes()).hexdigest()
 manifest, stage, commit, pins, job, home, work, shared, delete_job, delete_shared, account, arms, sums, now = sys.argv[1:]
@@ -294,7 +295,7 @@ pins, path = json.loads(pins), Path(manifest)
 data = json.loads(path.read_text()) if path.exists() else {"created_at_utc": now, "slurm_jobs": [], "cost": []}
 files = len(Path(stage, "shared.sha256").read_text().splitlines())
 data.update({
-    "owner": "NANO4_USER", "project": "splatserve", "job": job, "source_commit": commit,
+    "owner": os.environ["G41_NANO_USER"], "project": "splatserve", "job": job, "source_commit": commit,
     "delete_after_utc": delete_job, "paths": {"home": home, "work": work, "shared": shared},
     "config": {"runner": "experiments/isolation/run_G41_cross-env-step0.sh", "arms": arms.split(), "repeats": 2,
                "seconds": 180, "smoke_seconds": 30, "account": account, "gpus_per_node": 1, "cpus": 12, "mem": "100G",
@@ -309,7 +310,7 @@ data.update({
                              "recipe": "docker/recon/Dockerfile", "recipe_sha256": digest("docker/recon/Dockerfile"),
                              "lock": "docker/recon/requirements.recon.txt",
                              "lock_sha256": digest("docker/recon/requirements.recon.txt")}},
-    "shared_assets": {"root": shared, "manifest": f"{shared}/{sums}", "owner": "NANO4_USER",
+    "shared_assets": {"root": shared, "manifest": f"{shared}/{sums}", "owner": os.environ["G41_NANO_USER"],
                       "delete_after_utc": delete_shared, "referenced_by": [job]},
     "archive_status": data.get("archive_status", "not started")})
 data.setdefault("slurm_jobs", [])
@@ -320,7 +321,7 @@ EOF
     "$ROOT/third_party/StreamSplat" "$ROOT/third_party/StreamVGGT" "$ROOT/third_party/weights/streamvggt" "$STAGING") ||
     die "du could not size every file to stage"
   bytes=$(tail -1 <<< "$bytes" | cut -f1)
-  quota=$(nano "df -BG --output=used,avail /home/NANO4_USER /work/NANO4_USER") || die "df on nano4 failed"
+  quota=$(nano "df -BG --output=used,avail /home/$G41_NANO_USER /work/$G41_NANO_USER") || die "df on nano4 failed"
   echo "nano4 quota, /home then /work:" $quota "(staging $(( bytes / 2 ** 30 + 1 )) GiB at most)"
   awk -v need=$(( bytes / 2 ** 30 + 1 )) 'NR == 2 { cap = 450; keep = 50 } NR == 3 { cap = 1800; keep = 200 }
     NR > 1 { gsub("G", ""); if ($1 + 0 > cap || $2 + 0 < need + keep) bad = 1 } END { exit bad || NR != 3 }' <<< "$quota" ||
@@ -330,8 +331,8 @@ EOF
     $NANO_SHARED/containers $NANO_SHARED/weights/streamvggt $R_TORCH/hub/checkpoints $NANO_SHARED/data/kitti360 \
     $NANO_SHARED/manifests" || die "could not create the nano4 directories"
   push_manifest
-  printf '{"owner": "NANO4_USER", "referenced_by": ["%s"], "delete_after_utc": "%s", "sha256_manifest": "%s", "written_utc": "%s",\n "assets": ["%s", "%s", "%s", "%s", "%s", "%s", "%s"]}\n' \
-    "$JOB" "$DELETE_SHARED" "$NANO_SHARED/$R_SUMS" "$(now)" "$R_SS_SIF" "$R_RECON_SIF" "$R_SS" "$R_VGGT" "$NANO_SHARED/weights" \
+  printf '{"owner": "%s", "referenced_by": ["%s"], "delete_after_utc": "%s", "sha256_manifest": "%s", "written_utc": "%s",\n "assets": ["%s", "%s", "%s", "%s", "%s", "%s", "%s"]}\n' \
+    "$G41_NANO_USER" "$JOB" "$DELETE_SHARED" "$NANO_SHARED/$R_SUMS" "$(now)" "$R_SS_SIF" "$R_RECON_SIF" "$R_SS" "$R_VGGT" "$NANO_SHARED/weights" \
     "$R_TORCH" "$R_VIDEO" | nano "cat > $NANO_SHARED/manifests/$JOB.yaml" || die "could not write the shared assets' manifest"
   staged=$(nano "cat $NANO_HOME/code/G41_PROVENANCE.json 2> /dev/null")
   if [ -z "$staged" ]; then
@@ -372,7 +373,7 @@ ${2:+#SBATCH -p $2}
 #SBATCH -t $limit
 #SBATCH -o $NANO_WORK/logs/g41-$1-%j.out
 export TMPDIR=$NANO_WORK/tmp APPTAINER_CACHEDIR=$NANO_WORK/tmp/apptainer APPTAINER_TMPDIR=$NANO_WORK/tmp
-export G41_OUT=$NANO_WORK/outputs/isolation/G41
+export G41_OUT=$NANO_WORK/outputs/isolation/G41 G41_NANO_USER=$G41_NANO_USER
 python3 -c 'import sys; sys.exit(sys.version_info < (3, 7))' 2> /dev/null || module load miniconda3/26.1.1
 command -v apptainer > /dev/null || command -v singularity > /dev/null || module load singularity/4.3.7
 cd $NANO_HOME/code || exit 1
@@ -391,7 +392,7 @@ submit_phase() {  # submit_phase smoke|main
   fi
   staged=$(nano "cat $NANO_HOME/code/G41_PROVENANCE.json") || die "nothing staged on nano4"
   echo "staged on nano4: $staged (HEAD here: $(git rev-parse HEAD))"
-  queue=$(nano "squeue -u NANO4_USER -h -o '%i %j %T %b'") || die "squeue failed"
+  queue=$(nano "squeue -u $G41_NANO_USER -h -o '%i %j %T %b'") || die "squeue failed"
   echo "squeue: ${queue:-empty}"
   grep -q ' g41-' <<< "$queue" && die "a G41 job is already queued or running"
   balance=$(nano "wallet $ACCOUNT" | grep -o 'SU_BALANCE: [0-9.]*')
@@ -590,6 +591,9 @@ local_fallback() {
   "$PY" "$G41" metrics --out "${OUT%/local}" --set local --pins "$(pins)"
 }
 
+case ${1:-} in
+  stage|smoke|submit|fetch|node) [[ $G41_NANO_USER =~ ^[a-z_][a-z0-9_-]*$ ]] || die "set G41_NANO_USER to the nano4 user" ;;
+esac
 case ${1:-} in
   stage) stage ;;
   smoke) submit_phase smoke ;;
