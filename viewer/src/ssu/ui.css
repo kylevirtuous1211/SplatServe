@@ -3,7 +3,12 @@
    raised = can be pressed, sunken = a well that holds a value, a picture or the chosen option.
    Text keeps WCAG AA contrast against the page (ink-3 4.8:1, status colours >= 5:1), and a pressed
    or chosen control also changes its text, so state never rests on a shadow alone.
-   Series colours validated with the dataviz palette checker (light, surface #e4e9f0, adjacent, all >= 3:1). */
+   Series colours validated with the dataviz palette checker (light, surface #e4e9f0, adjacent, all >= 3:1).
+   Type: Manrope (fonts/, OFL), served with the pages so a tunnelled laptop needs no internet; digits are tabular. */
+@font-face {
+  font-family: "Manrope"; src: url("./fonts/manrope-latin-wght.woff2") format("woff2");
+  font-weight: 200 800; font-style: normal; font-display: swap;
+}
 :root {
   color-scheme: light;
   --page: #e4e9f0;
@@ -31,16 +36,16 @@
   --raised-sm: 3px 3px 7px var(--shade), -3px -3px 7px var(--light);
   --pressed: inset 3px 3px 7px var(--shade), inset -3px -3px 7px var(--light);
   --well: inset 4px 4px 10px var(--shade), inset -4px -4px 10px var(--light);
-  --sans: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "PingFang TC", "Noto Sans TC",
-          "Microsoft JhengHei", sans-serif;
+  --sans: "Manrope", system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 * { box-sizing: border-box; }
-html, body { margin: 0; background: var(--page); color: var(--ink-1); font: 14px/1.45 var(--sans); }
+html, body { margin: 0; background: var(--page); color: var(--ink-1); font: 500 14px/1.5 var(--sans);
+             -webkit-font-smoothing: antialiased; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
 
 header { display: flex; align-items: center; gap: 14px; height: 72px; padding: 0 28px; }
-header h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: 0.2px; }
-header .sub { color: var(--ink-2); font-size: 13px; }
+header h1 { margin: 0; font-size: 22px; font-weight: 800; letter-spacing: -0.4px; }
+header .sub { color: var(--ink-2); font-size: 13px; font-weight: 600; }
 header .spacer { flex: 1; }
 .chip {
   display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 14px;
@@ -51,15 +56,15 @@ header .spacer { flex: 1; }
 .chip.live .dot { background: #2fa34a; box-shadow: 0 0 0 3px rgba(47, 163, 74, 0.2), 0 0 8px rgba(47, 163, 74, 0.6); }
 #clock { font-variant-numeric: tabular-nums; }
 
-main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 24px; align-items: start; padding: 8px 28px 28px; }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 420px; gap: 24px; align-items: start; padding: 8px 28px 28px; }
 #grid { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; align-content: start; }
 .panel { background: var(--page); border-radius: 20px; box-shadow: var(--raised); overflow: hidden; }
 .panel-head { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 12px 18px 4px; }
 .swatch { width: 6px; height: 18px; border-radius: 3px; flex: none; }
-.panel-head .name { font-weight: 600; font-size: 15px; }
+.panel-head .name { font-weight: 800; font-size: 15px; letter-spacing: -0.1px; }
 .panel-head .metrics { margin-left: auto; display: flex; gap: 14px; color: var(--ink-2); font-size: 12px;
                        font-variant-numeric: tabular-nums; }
-.panel-head .metrics b { color: var(--ink-1); font-weight: 600; }
+.panel-head .metrics b { color: var(--ink-1); font-weight: 800; }
 /* The 3D view is a dark screen set into the panel: a sunken bezel of page colour around it. */
 .view, .media {
   position: relative; aspect-ratio: 16 / 9; background: var(--screen); border-radius: 14px; overflow: hidden;
@@ -68,7 +73,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 24px; al
 }
 .view { margin: 6px 14px 16px; }
 .view::before {
-  content: "載入中…"; position: absolute; inset: 0; display: grid; place-items: center;
+  content: "Loading…"; position: absolute; inset: 0; display: grid; place-items: center;
   color: #9aa4b2; font-size: 13px;
 }
 /* Hidden until the viewer has drawn its first update, so its white page never flashes. */
@@ -78,7 +83,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 380px; gap: 24px; al
 
 aside { display: flex; flex-direction: column; gap: 24px; }
 .card-body { padding: 8px 18px 18px; }
-.card-title { font-size: 12px; font-weight: 700; letter-spacing: 0.8px; text-transform: uppercase; color: var(--ink-2); }
+.card-title { font-size: 11px; font-weight: 800; letter-spacing: 1.2px; text-transform: uppercase; color: var(--ink-2); }
 .badge {
   margin-left: auto; display: inline-flex; align-items: center; gap: 5px; height: 24px; padding: 0 10px;
   border-radius: 12px; font-size: 12px; font-weight: 600; box-shadow: var(--pressed);
@@ -88,10 +93,10 @@ aside { display: flex; flex-direction: column; gap: 24px; }
 .tiles { display: grid; grid-template-columns: 1fr 1.4fr; gap: 14px; }
 .tile { border-radius: 14px; padding: 12px 14px; box-shadow: var(--well); }
 .tile .label { color: var(--ink-2); font-size: 12px; }
-.tile .value { font-size: 28px; font-weight: 700; line-height: 1.2; }
+.tile .value { font-size: 30px; font-weight: 800; line-height: 1.2; letter-spacing: -0.6px; font-variant-numeric: tabular-nums; }
 .tile .unit { font-size: 13px; color: var(--ink-2); margin-left: 4px; font-weight: 400; }
 .section-head { display: flex; align-items: baseline; justify-content: space-between; margin: 18px 0 8px; }
-.section-head .t { font-size: 13px; font-weight: 600; }
+.section-head .t { font-size: 13px; font-weight: 800; }
 .section-head .c { font-size: 12px; color: var(--ink-3); }
 
 .rows { display: flex; flex-direction: column; }
@@ -133,7 +138,7 @@ svg.spark { width: 100%; height: 26px; display: block; overflow: visible; cursor
 /* ---- controls and key-value lists (user.html, monitor.html) ---- */
 .btn {
   height: 38px; padding: 0 18px; border-radius: 12px; border: 0; background: var(--page);
-  box-shadow: var(--raised-sm); color: var(--ink-1); font: 600 13px var(--sans); cursor: pointer;
+  box-shadow: var(--raised-sm); color: var(--ink-1); font: 700 13px var(--sans); cursor: pointer;
   transition: box-shadow 0.12s ease;
 }
 .btn:hover { box-shadow: 4px 4px 10px var(--shade), -4px -4px 10px var(--light); }
@@ -145,16 +150,16 @@ svg.spark { width: 100%; height: 26px; display: block; overflow: visible; cursor
 .seg { display: inline-flex; gap: 4px; padding: 4px; border-radius: 14px; box-shadow: var(--pressed); }
 .seg button {
   height: 30px; padding: 0 12px; border: 0; border-radius: 10px; background: transparent; color: var(--ink-2);
-  font: 13px var(--sans); cursor: pointer; transition: box-shadow 0.12s ease, color 0.12s ease;
+  font: 600 13px var(--sans); cursor: pointer; transition: box-shadow 0.12s ease, color 0.12s ease;
 }
 .seg button:hover { color: var(--ink-1); }
-.seg button.on { background: var(--page); box-shadow: var(--raised-sm); color: var(--accent-ink); font-weight: 700; }
+.seg button.on { background: var(--page); box-shadow: var(--raised-sm); color: var(--accent-ink); font-weight: 800; }
 .controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 16px; }
 .kv { display: grid; grid-template-columns: 1fr auto; row-gap: 0; font-variant-numeric: tabular-nums; }
 .kv > span { height: 34px; display: flex; align-items: center; border-top: 1px solid var(--grid); }
 .kv > span:nth-child(-n + 2) { border-top: 0; }
 .kv > span:nth-child(odd) { color: var(--ink-2); }
-.kv > span:nth-child(even) { justify-content: flex-end; font-weight: 600; }
+.kv > span:nth-child(even) { justify-content: flex-end; font-weight: 800; }
 .note { color: var(--ink-3); font-size: 12px; margin-top: 10px; }
 .note.warn { color: var(--warning); }
 .chip.bad { color: var(--critical); }
