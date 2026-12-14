@@ -73,6 +73,7 @@ You need Linux, an NVIDIA GPU, Docker with the NVIDIA Container Toolkit (and Bui
   `build` converts CUT3R's checkpoint once, offline, into a plain state_dict (`third_party/weights/cut3r/cut3r_512_dpt_4_64.state_dict.pt`, its sha256 added to `third_party/weights/SHA256SUMS`); nothing loads the original checkpoint, because its loader can run code.
 - G43 (and G42 before it) run in their own images: `bash experiments/stateful-recon/run_G43_whole-scene-step0.sh setup` clones S2Tok and ReCoSplat and downloads their weights (sha256 in `third_party/weights/SHA256SUMS`), `build` builds both images, then the runner with no argument runs every arm on the Mip-NeRF 360 scenes (`MIPNERF360`, default `~/datasets/mipnerf360/360_v2`), and `metrics` recomputes `outputs/stateful-recon/G43/metrics.json`.
   It shares G37's lock, calibration and quiet-CPU rule.
+  G42's runner, which stopped at its reproduction check on a misquoted reference, is kept at the tag `g42-whole-scene-step0`.
 
 ## Live server
 
