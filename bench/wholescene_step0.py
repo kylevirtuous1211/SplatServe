@@ -1,4 +1,4 @@
-"""G42: S2Tok and ReCoSplat on a stream of Mip-NeRF 360 photos (experiments/stateful-recon/run_G42_whole-scene-step0.sh).
+"""G42 and G43: S2Tok and ReCoSplat on a stream of Mip-NeRF 360 photos (experiments/stateful-recon/run_G43_whole-scene-step0.sh).
   look-check <look dir>                              stage A: both .ply exist, are non-empty and finite
   check-s2tok <scene> <checks dir> <weights dir>     bug checks 2, 3 and 6 for S2Tok (its image)
   check-recosplat <scene> <checks dir> <weights dir> bug checks 2-6 for ReCoSplat (its image)

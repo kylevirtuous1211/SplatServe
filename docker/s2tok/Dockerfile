@@ -1,4 +1,4 @@
-# S2Tok (Applied Intuition, arXiv 2610.08978) @ 96e8f58, for G42 (experiments/stateful-recon/run_G42_whole-scene-step0.sh).
+# S2Tok (Applied Intuition, arXiv 2610.08978) @ 96e8f58, for G42 and G43 (experiments/stateful-recon/run_G43_whole-scene-step0.sh).
 # Build from the repository root (the runner's `build` does this):
 #   docker build -t s2tok:96e8f58 -f docker/s2tok/Dockerfile docker/s2tok
 # Upstream asks for Python 3.11 and torch >= 2.5 with unpinned requirements (requirements.txt); requirements.s2tok.txt

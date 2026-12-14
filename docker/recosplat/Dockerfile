@@ -1,4 +1,4 @@
-# ReCoSplat (arXiv 2603.09968v2, 3DV 2027) @ 2aed81e, for G42 (experiments/stateful-recon/run_G42_whole-scene-step0.sh).
+# ReCoSplat (arXiv 2603.09968v2, 3DV 2027) @ 2aed81e, for G42 and G43 (experiments/stateful-recon/run_G43_whole-scene-step0.sh).
 # Build from the repository root, with the pinned clone's lock files as the context (the runner's `build` does this):
 #   docker build --build-arg TORCH_CUDA_ARCH_LIST=<compute capability> -t recosplat:2aed81e \
 #     -f docker/recosplat/Dockerfile third_party/ReCoSplat
@@ -8,7 +8,7 @@
 # The base is the recon image's (CUDA 12.1.1 devel, the authors' CUDA): diff-gaussian-rasterization is compiled at sync
 # time, and gsplat compiles its kernels on first import, here at build time into /opt/torch_extensions, which is left
 # writable because torch's loader takes a lock file there at every import (the container runs as the host user).
-# G42 also renders S2Tok's scenes with this gsplat, so one rasterizer scores both models.
+# G42 and G43 also render S2Tok's scenes with this gsplat, so one rasterizer scores both models.
 FROM nvidia/cuda:12.1.1-devel-ubuntu22.04@sha256:7012e535a47883527d402da998384c30b936140c05e2537158c80b8143ee7425
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 COPY --from=ghcr.io/astral-sh/uv:0.11.28 /uv /bin/uv
