@@ -115,6 +115,24 @@
 #   A failed check is fixed and rerun as G43 with these thresholds; if S-repro still misses with no bug found, the
 #   non-reproduction is G43's result.
 #
+# Operational reading, fixed after stage A and before any stage-B run (readings, not changes):
+# - Stage A was shown as gsplat renders at COLMAP's cameras beside the photos, not in our browser viewer: ReCoSplat's
+#   .ply is about 1 GB. Stage A produced no number.
+# - The scale search: natural-log scale on a grid from -7 to 7 in steps of 0.5 at half resolution (112x112), then 16
+#   golden-section steps within 0.5 of the grid's best. COLMAP and gsplat both put the pixel corner at the origin, so
+#   a resize scales the intrinsics and a crop shifts them.
+# - Scenes over time. S2Tok: its Gaussians kept after the first update, after the last fed frame before each target,
+#   after a third of the sequence, and at the end. ReCoSplat: the authors' exporter output (opacity > 0.005), each
+#   Gaussian tagged with its fed frame; its Gaussians never change once added, so the scene after n frames is the
+#   Gaussians of frames before n, available at the last chunk end <= n.
+# - Bug check 4 passes when the spread gap is within max(1e-4 x extent, the same-input repeat's gap).
+# - S-repro is scored on Final only, its targets rendered at their own geometry (shorter side 252, sides cut to a
+#   multiple of 14), the scale fitted on up to 16 of its 50 context views.
+# - Reported only, added after a development run (S-bf16 and R8 on stump, outputs/stateful-recon/scratch/g42-dev, a
+#   code test and not a result) showed ReCoSplat predicting 0.58x COLMAP's focal there: Final with one focal multiplier
+#   fitted with the scale on the fed frames (21 points on a log grid from 0.4 to 2.5), and ReCoSplat's predicted focal
+#   over COLMAP's. Neither enters the selection.
+#
 # Frozen while this runs: this file, bench/wholescene_step0.py, bench/recon_lib.sh, bench/sweep_lib.sh,
 # docker/s2tok/*, docker/recosplat/*, third_party/S2Tok @ 96e8f58, third_party/ReCoSplat @ 2aed81e,
 # third_party/weights/SHA256SUMS, the Mip-NeRF 360 scenes.
