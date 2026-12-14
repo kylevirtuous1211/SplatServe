@@ -31,11 +31,11 @@ Memory is not the limit: 14 users use 4,884 MiB, about 10% of the card.
 | `bench/` | The measurement harness. `capacity.py` runs N users; `sweep_lib.sh` holds the functions the runners share. |
 | `experiments/<study>/run_G<n>_<slug>.sh` | The runners of the four final experiments: G8 (quality of the released model), G12 (bf16 model), G15 (released against Opt), G16 (Opt+DepthBF16). Each writes its numbers to `outputs/` (untracked). |
 | `experiments/isolation/run_G21_heavy-user-round-robin.sh` | Issue #5's first step: does one user who sends keyframes too fast delay the others, and does serving the users in turn (`--policy rr`) stop it? |
-| `experiments/stateful-recon/` | The first step for two models that remember past frames: G37 (StreamVGGT) and G38 (CUT3R/TTT3R), each one user's per-frame time and memory on our GPU against the published speeds. Each runner's header holds its registration; `bench/streamvggt_step.py` and `bench/cut3r_step.py` hold the per-user step functions, `bench/recon_lib.sh` the measurement hygiene both share. |
+| `experiments/stateful-recon/` | The first step for models that remember past frames: G37 (StreamVGGT) and G38 (CUT3R/TTT3R), each one user's per-frame time and memory on our GPU against the published speeds; G42 and G43 (S2Tok against ReCoSplat, the whole-scene models that replace StreamSplat; G43 selects S2Tok). Each runner's header holds its registration; `bench/streamvggt_step.py`, `bench/cut3r_step.py` and `bench/wholescene_step0.py` hold the per-user code, `bench/recon_lib.sh` the measurement hygiene they share. |
 | `probes/` | Checks that the runners call before they time anything: model equivalence, and the server's scheduling (`scheduler_check.py`, `serve_policy_check.py`). |
 | `LOG.md` | The experiment log: question, command, number and what each entry overturns. Read an entry when you need the evidence for a number. |
 | `.claude/rules/` | Rules for coding agents, such as the check before every push. |
-| `docker/` | The StreamSplat image, the recon image (StreamVGGT and CUT3R/TTT3R, for G37 and G38) and the TeX image. |
+| `docker/` | The StreamSplat image, the recon image (StreamVGGT and CUT3R/TTT3R, for G37 and G38), the S2Tok and ReCoSplat images (G42, G43) and the TeX image. |
 | `docs/reports/progress_2026-11/` | The report's LaTeX source and figures. |
 | `reproduce.sh` | Fetch, build, check and rerun everything below. |
 | `viewer/` | The browser side (#3): WebSplatter plus the user page and the monitor of #20, and a fake server to develop them without a GPU. See [Browser viewer](#browser-viewer). |
@@ -71,6 +71,8 @@ You need Linux, an NVIDIA GPU, Docker with the NVIDIA Container Toolkit (and Bui
   Where that runner is absent, `./reproduce.sh smoke` runs the same step 0 into `outputs/reproduce/smoke/`; put `G36_STEP0=outputs/reproduce/smoke/step0 G36_DONE=outputs/reproduce/smoke/metrics.json` in front of either runner to use it.
   The two runners share a lock (`outputs/stateful-recon/.gpu.lock`), so they never run at the same time.
   `build` converts CUT3R's checkpoint once, offline, into a plain state_dict (`third_party/weights/cut3r/cut3r_512_dpt_4_64.state_dict.pt`, its sha256 added to `third_party/weights/SHA256SUMS`); nothing loads the original checkpoint, because its loader can run code.
+- G43 (and G42 before it) run in their own images: `bash experiments/stateful-recon/run_G43_whole-scene-step0.sh setup` clones S2Tok and ReCoSplat and downloads their weights (sha256 in `third_party/weights/SHA256SUMS`), `build` builds both images, then the runner with no argument runs every arm on the Mip-NeRF 360 scenes (`MIPNERF360`, default `~/datasets/mipnerf360/360_v2`), and `metrics` recomputes `outputs/stateful-recon/G43/metrics.json`.
+  It shares G37's lock, calibration and quiet-CPU rule.
 
 ## Live server
 
