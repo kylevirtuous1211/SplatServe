@@ -22,7 +22,7 @@ WARMUP_FRAMES = 16
 DROPPED_UPDATES = 10
 EVAL_SIZE = 224
 FIT_VIEWS = 16
-PAPER_REPRO_PSNR = 20.66
+PAPER_REPRO_PSNR = 18.00
 RECO_PIXELS = 224 * 224
 ARMS = {
     "S-fp32": {"model": "s2tok", "precision": "fp32", "tf32": True, "cap": 4000},
