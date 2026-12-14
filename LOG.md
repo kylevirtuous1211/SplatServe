@@ -2640,6 +2640,137 @@ Nothing: no claim in this log concerns CUT3R or TTT3R, and G38 produced no timed
 
 ---
 
+## G42 - Whole-scene step 0 (S2Tok against ReCoSplat) stopped at its reproduction check with no main arm run: S2Tok's 50-view Mip-NeRF 360 Final PSNR came out at 16.98 dB over 7 scenes against a registered 20.66 dB, which was a misquote of ZipSplat's row; S2Tok's own row is 18.00 dB, and G43 reruns the step with that reference
+
+**Question.**
+The user decided to replace StreamSplat, which reconstructs from two keyframes and keeps no scene, with a model that accumulates the whole scene as 3D Gaussians.
+Of the two released feed-forward models that take an unposed image stream causally and do that, S2Tok and ReCoSplat, which one should the live server use, or neither?
+Registered in plan mode (plan `misty-painting-summit`, the whole-scene step 0) and approved on 2026-12-14; the registration is the runner header.
+
+**Setup.**
+- Lane: exploratory; the registration was committed before any GPU run (4625c82), and its operational readings after stage A and before stage B (d5faa28).
+- Borrowed:
+  - S2Tok, arXiv 2610.08978v1, code @ 96e8f58, weights `s2tok/s2tok_252.pt` (CC BY-NC 4.0);
+  - ReCoSplat, arXiv 2603.09968v2 (3DV 2027), code @ 2aed81e, weights `recosplat/recosplat.safetensors` (MIT; the code has no licence file and is run from the untracked clone only).
+  - Both sha256 are in `third_party/weights/SHA256SUMS`; each model runs in its own image, `s2tok:96e8f58` (sha256:40b6d04bbc8e) and `recosplat:2aed81e` (sha256:8022170823c4), built from the clones' requirements and `uv.lock` (`docker/s2tok`, `docker/recosplat`).
+- Stage A, a look with no number: each upstream's own entry point on garden.
+  S2Tok's demo kept 59,904 Gaussians (6.2 MB); ReCoSplat's COLMAP entry point, given COLMAP's cameras, 3,953,476 (980 MB).
+  The two scenes were shown to the user as gsplat renders beside the photos (`outputs/stateful-recon/G42/look/garden-sheet.png`), not in our viewer, because ReCoSplat's .ply is about 1 GB.
+- Stage B, registered: 7 Mip-NeRF 360 scenes, every 8th image held out, arms S-fp32, S-bf16, S-bf16-16k, R8 and R4 (the runner header), with S-repro first, S2Tok's 50-view protocol from its appendices D.5 and E, as the quality reproduction.
+- Run 2026-12-14 10:33-10:56Z at d5faa28, not dirty; RTX 6000 Ada, driver 595.112.07; quiet CPU 10:33-10:43Z (load 0.8-1.3), idle SM clock 210 MHz, no MPS.
+  Calibration: G16's step 0 at 13.48 updates/s, -0.5% from G36's mean, inside 5%.
+
+**Command.**
+```
+bash experiments/stateful-recon/run_G42_whole-scene-step0.sh look      # stage A
+bash experiments/stateful-recon/run_G42_whole-scene-step0.sh           # stage B; here it stopped with exit 3 at bug check 6
+python3 -m json.tool outputs/stateful-recon/G42/metrics.json            # S-repro per scene and the check
+```
+
+**Result.**
+- Bug checks 1-5 passed on garden:
+  - ReCoSplat's Gaussians did not move when its placeholder extrinsics changed (gap 0, and 0 between two identical calls);
+  - its chunk times summed to the whole call within 5%;
+  - our renderer on its exported .ply differed from its own gsplat decoder by at most 0.49/255;
+  - S2Tok's .ply read back within 2e-7 of the Gaussians in memory, and its bf16 step ran.
+- S-repro, Final PSNR at the 49 targets per scene: bicycle 15.40, bonsai 17.58, counter 16.73, garden 18.23, kitchen 17.12, room 16.68, stump 17.13 dB; mean 16.98 dB (n = 7 scenes, one run each: the outputs are deterministic).
+- Against the registered 20.66 dB, 3.68 dB below, outside 2 dB: bug check 6 stopped the runner (exit 3) before any main arm, as registered.
+- Our code was checked first, as the registration asks:
+  - each scene's first context frame rendered from its own camera, where neither the scale nor the poses enter, gives 13.7-18.7 dB, the level of the targets (16.98) and of the context views (15.4-18.2);
+  - the scale search has one clear minimum in every scene;
+  - fitting a focal multiplier with the scale raises the targets by 0-0.5 dB.
+- The cause was the reference: 20.66 dB is ZipSplat†'s row in S2Tok's tables 2 and 6 (Mip-NeRF 360, 50 views, Final); S2Tok's own row is 18.00 dB (Intermediate 19.16).
+  The number came from the literature-survey agent and was not checked against the paper before approval.
+  Against 18.00 dB, 16.98 is 1.02 dB below, inside 2 dB.
+- The other borrowed numbers were re-checked against the papers and hold: S2Tok's 81 ms per view on an A100 (table 1), ReCoSplat's 45.1 and 41.1 frames/s on an RTX 6000 Ada (section 4.2).
+- From a development run before stage B (S-bf16 and R8 on stump, `outputs/stateful-recon/scratch/g42-dev`, a code test and not a result): ReCoSplat, given no focal length, predicted 0.58x COLMAP's focal there.
+  This is why the registration's readings add a focal-fitted Final, reported only.
+
+**Null.**
+None measured: no main arm ran.
+
+**Against the registration.**
+Bug check 6 failed, so as registered G42 gives no selection and no other number; the fix (the reference corrected to 18.00 dB) and the rerun are G43, approved as an amendment in plan mode on 2026-12-14 with every other arm, metric, threshold and prediction unchanged.
+
+**Cost.**
+This machine's GPU, 23 minutes including the 10-minute quiet wait; images about 14 GB of new disk, weights 11.4 GB.
+
+**What it overturns.**
+Nothing; it is the first measurement of either model here.
+The misquote is a lesson for registrations that borrow a number: quote it from the paper's table, with the row named.
+
+## G43 - S2Tok is selected to replace StreamSplat: in bf16 one frame's update takes 78 ms (p95 126 ms), so one GPU holds about 11 users at one update per second, each holding 12-66 MB, and its whole scene scores 16.7 dB from held-out views with every scene's late views 3.4-5.7 dB above the first frame's scene; ReCoSplat without poses or focal reproduces its authors' speed (182 ms per 8-frame chunk against 177) but is eliminated: 13.9 dB, and its late views gain 3 dB in none of the 7 scenes, because it estimates the focal at 0.58-0.71 of COLMAP's
+
+**Question.**
+G42's question, rerun from nothing under its registration with one correction: of S2Tok and ReCoSplat, the two released feed-forward models that take an unposed image stream causally and accumulate a whole scene as 3D Gaussians, which should the live server use, or neither?
+G42 stopped at its reproduction check on a misquoted reference (G42); the amendment, approved in plan mode on 2026-12-14, set S2Tok's reference to its own 18.00 dB and changed nothing else.
+
+**Setup.**
+- Lane: exploratory; the registration is the runner header (`experiments/stateful-recon/run_G43_whole-scene-step0.sh`, 4b29efd), committed before any G43 run; the scoring code with the corrected reference is d93e0c0.
+- Models, images, weights, data and arms as in G42: 7 Mip-NeRF 360 scenes, every 8th image held out, the rest fed in order; S-fp32, S-bf16 and S-bf16-16k (S2Tok with 4000, 4000 and 16000 tokens), R8 and R4 (ReCoSplat, unposed and uncalibrated, chunks of 8 and of 8 then 4), S-repro first.
+  Quality from one run per arm and scene (the outputs are deterministic); time from those runs plus a second repeat on bonsai, garden and kitchen.
+- Metrics and selection as registered (the runner header): update time t (pooled median after 10 updates and a 16-frame warm-up), U = floor(0.9 s / t), per-user memory at 3 minutes of one update per second and U_mem, Q (Final PSNR at held-out COLMAP cameras with one fitted scale, median over scenes), and A (late-third held-out views, final scene minus the first update's scene with its most favourable scale).
+- Run 2026-12-14 14:06-23:36Z at 4b29efd, not dirty, every run uncontaminated; RTX 6000 Ada, driver 595.112.07; images `s2tok:96e8f58` (40b6d04bbc8e) and `recosplat:2aed81e` (8022170823c4).
+  - Calibration: G16's step 0 at 13.15 updates/s (-3.0% from G36) at 14:16Z, and 13.13 (-3.1%) at the resume, inside 5%; idle SM clock 210 MHz both times, no MPS.
+  - At 17:16Z another project of the operator's started a CPU-heavy job (load 11-17); the runner waited, as registered, for 10 quiet minutes before its next run, found none within the hour, and stopped (exit 1, 18:13Z) after 29 of the 50 main runs.
+    It was restarted unchanged once the load had stayed below 8 for 5 minutes (19:36Z), redid its quiet wait and calibration, and resumed with the remaining runs; no run was redone.
+  - The registered check is the load before each run. Seventeen runs ended with the 1-minute load at 8.2-13.6, partly their own image decoding and .ply writing; four of them are timing repeats (R4 and S-bf16-16k on garden, R4 and R8 on kitchen), whose medians agree with their first repeats within 1-3% (below).
+
+**Command.**
+```
+bash experiments/stateful-recon/run_G43_whole-scene-step0.sh           # stage B, resumable
+bash experiments/stateful-recon/run_G43_whole-scene-step0.sh metrics   # re-derives outputs/stateful-recon/G43/metrics.json
+python3 -m json.tool outputs/stateful-recon/G43/metrics.json            # every number below
+```
+
+**Result.**
+Bug checks 1-7 passed, as in G42 (ReCoSplat's placeholder extrinsics changed nothing, its chunk times summed to its call within 5%, our renderer matched its decoder within 0.49/255, S2Tok's .ply read back within 2e-7).
+S-repro: 16.98 dB over the 7 scenes against S2Tok's 18.00, 1.02 dB below, inside 2 dB (bug check 6).
+
+| arm | t median / p95 (ms) | U | per-user memory at 3 min, worst scene | U_mem | Q (dB) | scenes with A >= 3 dB | eliminated |
+|---|---|---|---|---|---|---|---|
+| S-fp32 | 145.2 / 343.3 | 6 | 27 MB | 1,507 | 16.72 | 7 | no |
+| S-bf16 | 77.7 / 126.3 | 11 | 27 MB | 1,453 | 16.71 | 7 | no |
+| S-bf16-16k | 77.6 / 125.8 | 11 | 66 MB | 540 | 16.71 | 7 | no (selected) |
+| R8 | 182.0 / 193.0 per chunk | 4 | 8.8 GB | 4 | 13.94 | 0 | A |
+| R4 | 116.9 / 128.8 per chunk | 7 | 5.2 GB | 7 | 13.89 | 0 | A |
+
+- Per scene (S-bf16-16k): Q bicycle 17.15, bonsai 16.42, counter 16.26, garden 16.71, kitchen 17.03, room 16.54, stump 18.38 dB; A 3.44 (stump) to 5.66 dB.
+  R8: Q 12.09 (counter) to 17.71 (stump), A -0.90 to 2.29 dB.
+- Selection, as registered: both ReCoSplat arms fall to A; the three S2Tok arms survive, all within 0.3 dB of the best Q (S-fp32's 16.72), so the smaller t picks S-bf16-16k over S-bf16 by 0.16 ms.
+  That last step is a coin toss: S-bf16 and S-bf16-16k are the same run in the five scenes whose memory never reached 4000 tokens, and differ only on bicycle (+0.32 dB) and stump (+0.21 dB), where it filled at fed frames 32 and 29.
+- Time depends on the scene, because S2Tok's step grows with its tokens: S-bf16 per run 102.6-103.7 ms on bonsai (3,205 tokens), 77.5-78.4 on garden, 64.0-64.3 on kitchen (1,922); repeats agree within 1-3%, so U is 8-14 by scene.
+  From steps 10-20 to 170-180 the step slows 1.6-2.4x in bf16 and 2.7-4.9x in fp32.
+  ReCoSplat's chunk is flatter: the last 3 chunks take 1.15-1.30x chunks 2-4.
+- ReCoSplat's speed reproduces its paper: 182.0 ms per 8-frame chunk against 177 (1.03x) on the same card model.
+- Reported only:
+  - ReCoSplat predicted a focal 0.58-0.71 of COLMAP's; fitting one focal multiplier with the scale raises its Q to 15.35 (R8), against S2Tok's 16.83-17.03, whose fitted multiplier is 0.63-1.0.
+  - ReCoSplat's camera error, RMSE over the trajectory's diagonal: 0.017-0.134.
+  - Gaussians and .ply: S-bf16-16k 59k-270k (6-28 MB); R8 2.7-3.4M after the authors' opacity pruning (0.68-0.84 GB).
+  - Intermediate (S-bf16-16k): 15.65-18.42 dB; forgetting (the first third's views at a third of the stream minus Final): -0.59 to +1.50 dB.
+  - The scale search hit its grid's lower edge (0.0009) once, R8 on kitchen; that scene's R8 Q (12.42 dB) is a value at the edge of the search, not a fitted optimum.
+
+**Null.**
+Quality: each model's first-update scene for A (same model, same scene, only the later frames missing, given its best scale on the scored views); the other model, the same renderer, crop and cameras for Q.
+Time: the authors' numbers (ReCoSplat's 177 ms on this card; S2Tok's 81 ms on an A100, another card, listed only) and StreamSplat's 66-74 ms per update here (G36).
+
+**Against the registered predictions.**
+- P1: S-bf16 at 77.7 ms holds; S-fp32 at 1.87x S-bf16, outside 1.2-1.8, is refuted; the 4000-token cap filled in 2 of 7 scenes (frames 29-32), not between frames 40 and 150 everywhere: refuted.
+- P2 holds: R8 182.0 ms, inside 150-265 and within 1.5x of 177 (reproduced); R4 116.9 ms, inside 100-180.
+- P3: U holds for S2Tok (6 and 11) and R8 (4); R4's 7 is above 3-6: refuted. Memory: S2Tok 12-66 MB holds; R8's 8.8 GB is above 2-6 GB: refuted; R4's 5.2 GB holds.
+- P4 holds (16.98 against 18.00).
+- P5: S2Tok's 16.7 dB holds; S-bf16-16k's gain over S-bf16 is 0.0 dB at the median, not 0.5-2: refuted; ReCoSplat's 13.9 dB is below 15-20: refuted.
+- P6: S-bf16-16k in 7 scenes holds; S-fp32 and S-bf16 pass in 7, not 2-6, and R8 and R4 in 0, not 5-7: refuted.
+- P7, ReCoSplat selected: refuted.
+
+**Cost.**
+This machine's GPU: 8.1 hours of wall clock (14:06-23:36Z less the 83-minute stop), most of it the hygiene's waits between runs; the containers ran 0.6 hours and the two scoring passes about 2 hours. Outputs 23 GB, untracked.
+
+**What it overturns.**
+- Our expectation that ReCoSplat would be the better whole-scene model (P5-P7): without poses or focal it builds a distorted scene on these photos, and S2Tok's bounded, compact scene scores higher.
+- Nothing in earlier entries; the capacity numbers so far are StreamSplat's, and G43's U is a one-stream bound, not a capacity.
+- Not tested: ReCoSplat given the true focal (its calibrated mode), phone video instead of photos, several users at once, moving objects.
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
@@ -2678,3 +2809,8 @@ Nothing: no claim in this log concerns CUT3R or TTT3R, and G38 produced no timed
 | A trimmed StreamVGGT cache, once full, runs within 10% of the untrimmed fit at frame W + 2 (G37 P4) | G37 | 6 of 10 runs within; W = 4 at +13.4% and +11.0%, W = 9 r1 at -13.4%, W = 16 r1 at -12.0%; none beyond 25%. t(W) excludes the trim by definition; the trim costs 1.06-12.56 ms, 1.3-6.0% of t(W). |
 | At 518x294, t(W) = a + b (W + 2) with a in 50-130 ms (G37 P5) | G37 | a = 49.8 ms from the two repeats' mean, 0.2 ms below; by repeat 46.9 ms in the quiet r2 (3.1 ms below) and 52.8 ms in r1, which includes the CPU-loaded `w4-294_r1`. b = 2.32-2.47 ms per frame and c(W), to the byte, held. |
 | The untrimmed StreamVGGT run at 518x392, the authors' setting, reaches frame 200 at about 31 GB allocated, within the 48 GB card (plan `misty-painting-summit`, memory bound) | G37 | Both repeats ran out of memory at frame 192: 30.96 GB allocated at frame 191 (about 32 GB at frame 200 by extrapolation) and 50.17 GB reserved; why the reserve grew that far was not tested. |
+| ReCoSplat, given no poses or focal, builds the better whole scene and is selected over S2Tok (G42/G43 P5-P7) | G43 | 13.9 dB against S2Tok's 16.7 dB from held-out views, and its late views gain 3 dB over its first chunk in 0 of 7 scenes; it estimates the focal at 0.58-0.71 of COLMAP's. |
+| S2Tok's 4000-token memory fills between fed frames 40 and 150 (G43 P1) | G43 | It filled in 2 of 7 Mip-NeRF 360 scenes, at frames 29-32; in the other 5 it ended at 1,856-3,205 tokens. |
+| Raising S2Tok's memory to 16000 tokens adds 0.5-2 dB (G43 P5) | G43 | 0.0 dB at the median; +0.32 and +0.21 dB in the two scenes that reached 4000 tokens. |
+| ReCoSplat holds 2-6 GB per user over 3 minutes at one chunk per second (G43 P3) | G43 | 8.8 GB with chunks of 8; 5.2 GB with chunks of 4. |
+| S2Tok in fp32 (TF32) takes 1.2-1.8x its bf16 time; ReCoSplat in chunks of 4 holds 3-6 users (G43 P1, P3) | G43 | 1.87x; 7 users. |
