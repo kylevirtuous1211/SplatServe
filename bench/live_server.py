@@ -66,11 +66,13 @@ SplatVisor: each user's session is managed like a small virtual machine of the G
                   reservation is dropped. Loopback only, as the server itself.
 
 Models (--model): streamsplat (default, the configuration above), or a point-map model with per-user memory,
-streamvggt or cut3r (bench/recon_engines.py), each drawn as one Gaussian per 2x2 pixels of its current view. One
-process serves one model; the three run side by side on one GPU, each on its own port.
+streamvggt or cut3r (bench/recon_engines.py), each drawn as one Gaussian per 2x2 pixels of its current view, or s2tok,
+whose every update is the user's whole scene so far (a static SSU1 update, G43). One process serves one model; they run
+side by side on one GPU, each on its own port.
 
   python -O bench/live_server.py [--port 8765] [--host 127.0.0.1] [--static viewer/dist] [--log events.jsonl]
-(bench/live.sh starts it with the GPU, in the StreamSplat image or, with --model streamvggt|cut3r, the recon image.)
+(bench/live.sh starts it with the GPU, in the StreamSplat image, the recon image (streamvggt, cut3r) or the s2tok-live
+image (s2tok).)
 """
 import argparse, asyncio, concurrent.futures, http, io, json, math, mimetypes, os, secrets, shutil, sys, threading, time
 import urllib.parse
@@ -1071,10 +1073,12 @@ def main():
     parser.add_argument("--period", type=float, default=1.0, help="seconds between a user's keyframes")
     parser.add_argument("--quality", type=float, default=17.7,
                         help="streamsplat: dB shown to users (G24: novel frames at 1 Hz)")
-    parser.add_argument("--model", choices=["streamsplat", "streamvggt", "cut3r"], default="streamsplat")
+    parser.add_argument("--model", choices=["streamsplat", "streamvggt", "cut3r", "s2tok"], default="streamsplat")
+    parser.add_argument("--scene-tokens", type=int, default=4000,
+                        help="s2tok: the scene memory's cap in tokens, 32 Gaussians each (G43; 4000 is the release's)")
     parser.add_argument("--window", type=int, default=9,
                         help="streamvggt: frames kept in the KV caches besides frame 0 (G37's trimmed cache)")
-    parser.add_argument("--weights", help="streamvggt, cut3r: the weights (default under third_party/weights)")
+    parser.add_argument("--weights", help="streamvggt, cut3r, s2tok: the weights (default under third_party/weights)")
     parser.add_argument("--depth-model", choices=["vitl", "vitb", "vits"], default="vits", help="streamsplat only")
     parser.add_argument("--admission-margin", type=float, default=0.89, help="G16's share of the measured rate")
     parser.add_argument("--policy", choices=["rr", "wfq"], default="rr")
