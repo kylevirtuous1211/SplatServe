@@ -15,8 +15,9 @@
 #     --build-arg TORCH_OVERRIDE="torch==2.7.1+cu128 torchvision==0.22.1+cu128 torchaudio==2.7.1+cu128 triton==3.3.1 xformers==0.0.31" \
 #     --build-arg TORCH_CUDA_ARCH_LIST=12.0
 # With TORCH_OVERRIDE set, the 17 pins bound to CUDA 12.4 (torch, torchvision, torchaudio, triton, xformers and the
-# nvidia-*-cu12 libraries) are dropped from environment.yml's list and TORCH_OVERRIDE's specs installed instead; the
-# other pins stay. Such an image is another environment: reproduce.sh smoke (G8's quality on two sequences) must agree
+# nvidia-*-cu12 libraries) are dropped from environment.yml's list and TORCH_OVERRIDE's specs installed instead, and so
+# are sympy (1.13.1; torch 2.7 needs >= 1.13.3) and typing-extensions (4.9.0; >= 4.10), pure-Python utilities the
+# resolver then picks; the other 132 pins stay. Such an image is another environment: reproduce.sh smoke (G8's quality on two sequences) must agree
 # with G8 before its numbers mean anything, and every run's meta.json records the image and the GPU (G44, meow4).
 ARG CUDA_IMAGE=nvidia/cuda:12.4.1-devel-ubuntu22.04@sha256:da6791294b0b04d7e65d87b7451d6f2390b4d36225ab0701ee7dfec5769829f5
 FROM $CUDA_IMAGE
@@ -30,7 +31,7 @@ ARG TORCH_OVERRIDE=""
 RUN sed -n '/- pip:/,$p' /opt/src/environment.yml | sed -n 's/^ *- //p' | grep -v -e '^pip:' \
       > /opt/src/requirements.txt \
  && if [ -n "$TORCH_OVERRIDE" ]; then \
-      grep -v -E '^(torch|torchvision|torchaudio|triton|xformers|nvidia-[a-z0-9-]+-cu12)==' /opt/src/requirements.txt \
+      grep -v -E '^(torch|torchvision|torchaudio|triton|xformers|nvidia-[a-z0-9-]+-cu12|sympy|typing-extensions)==' /opt/src/requirements.txt \
         > /opt/src/requirements.override.txt \
       && printf '%s\n' $TORCH_OVERRIDE >> /opt/src/requirements.override.txt \
       && mv /opt/src/requirements.override.txt /opt/src/requirements.txt; \
