@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# G44 (LOG.md). A server process dies with every user it serves: an update that meets a bug or an undecodable keyframe
+# G44 (LOG.md), issue #42. A server process dies with every user it serves: an update that meets a bug or an undecodable keyframe
 # raises, or the process runs out of memory (bench/capacity.py serve() exits on both), and G26 showed that a second
 # process adds no users, only memory. When the one server dies, how long does each user wait for its next update, how
 # much of that wait does a warm standby remove, and what does the standby cost? Exploratory lane.

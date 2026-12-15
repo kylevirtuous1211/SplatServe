@@ -31,7 +31,7 @@ Memory is not the limit: 14 users use 4,884 MiB, about 10% of the card.
 | `bench/` | The measurement harness. `capacity.py` runs N users; `sweep_lib.sh` holds the functions the runners share. |
 | `experiments/<study>/run_G<n>_<slug>.sh` | The runners of the four final experiments: G8 (quality of the released model), G12 (bf16 model), G15 (released against Opt), G16 (Opt+DepthBF16). Each writes its numbers to `outputs/` (untracked). |
 | `experiments/isolation/run_G21_heavy-user-round-robin.sh` | Issue #5's first step: does one user who sends keyframes too fast delay the others, and does serving the users in turn (`--policy rr`) stop it? |
-| `experiments/isolation/run_G44_failover.sh` | When the one server process dies (`--fault-at` injects the fault), how long does each user wait for its next update with a new server started after the fault (`--recovery cold`) or a warm standby that takes over (`--recovery standby`), and what does the standby cost? |
+| `experiments/isolation/run_G44_failover.sh` | Issue #42: when the one server process dies (`--fault-at` injects the fault), how long does each user wait for its next update with a new server started after the fault (`--recovery cold`) or a warm standby that takes over (`--recovery standby`), and what does the standby cost? |
 | `probes/` | Checks that the runners call before they time anything: model equivalence, and the server's scheduling (`scheduler_check.py`, `serve_policy_check.py`), and its fault and takeover (`failover_check.py`, G44). |
 | `LOG.md` | The experiment log: question, command, number and what each entry overturns. Read an entry when you need the evidence for a number. |
 | `.claude/rules/` | Rules for coding agents, such as the check before every push. |
