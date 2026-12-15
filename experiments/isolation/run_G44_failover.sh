@@ -55,6 +55,8 @@
 # thresholds tied to the ramp so that the same rule holds on another GPU. First environment: meow4 (RTX 5080, 16 GB,
 # driver 580.196.07, image streamsplat:5d686e9-cu128 built with torch 2.7.1+cu128, smoke-checked against G8's quality);
 # the RTX 6000 Ada with the pinned image is the second. Absolute numbers are not compared across the two.
+# Environment adaptation, no logic change: bench/capacity.py and reproduce.sh read DOCKER_GPUS for the docker GPU flag
+# (meow4's Docker 29.10 rejects --gpus all; --device nvidia.com/gpu=all works), and this file reads STREAMSPLAT_IMAGE.
 #
 # Usage: bash experiments/isolation/run_G44_failover.sh           (resumable)
 #        bash experiments/isolation/run_G44_failover.sh metrics   (re-derive outputs/isolation/G44/metrics.json)

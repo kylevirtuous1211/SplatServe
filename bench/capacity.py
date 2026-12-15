@@ -26,6 +26,9 @@ VIDEO = Path(os.environ.get("CAPACITY_VIDEO", REPO / "third_party/data/kitti360/
 SIZE = 448
 STREAMSPLAT = (REPO / "third_party/StreamSplat").resolve()  # @ 5d686e9, untracked: the repository has no license
 STREAMSPLAT_IMAGE = os.environ.get("STREAMSPLAT_IMAGE", "streamsplat:5d686e9")  # docker/streamsplat/Dockerfile
+# how a container gets the GPU: "--gpus all" (the Ada); Docker 29.10 on meow4 rejects that form, so there
+# DOCKER_GPUS="--device nvidia.com/gpu=all" (CDI). An environment setting, not a parameter of any experiment.
+DOCKER_GPUS = os.environ.get("DOCKER_GPUS", "--gpus all").split()
 TORCH_HUB = HOME / ".cache/torch"                            # holds dinov2_vitb14_reg4 and vgg16, so users run offline
 
 
@@ -1113,7 +1116,7 @@ def sweep(args):
         mounts = [f"{REPO}:{REPO}:ro", f"{STREAMSPLAT}:{STREAMSPLAT}:ro", f"{TORCH_HUB}:/torch_home:ro",
                   f"{Path(args.video).resolve()}:{Path(args.video).resolve()}:ro", f"{run}:{run}",
                   *([f"{pipe}:{pipe}"] if pipe else [])]
-        return ["docker", "run", "--rm", "--name", name or containers[rank], "--gpus", "all", "--network", "none",
+        return ["docker", "run", "--rm", "--name", name or containers[rank], *DOCKER_GPUS, "--network", "none",
                 "--pid=host", "--ipc=host", "--user", f"{os.getuid()}:{os.getgid()}",
                 "-e", "HOME=/tmp", "-e", "TORCH_HOME=/torch_home", "-e", f"USER={os.environ.get('USER', 'user')}",
                 "-e", "CUDA_MPS_PIPE_DIRECTORY", "-e", "CUDA_MPS_LOG_DIRECTORY",

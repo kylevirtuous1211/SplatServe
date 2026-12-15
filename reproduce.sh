@@ -15,6 +15,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=$PWD
 export STREAMSPLAT_IMAGE=${STREAMSPLAT_IMAGE:-streamsplat:5d686e9}
+export DOCKER_GPUS=${DOCKER_GPUS:-"--gpus all"}  # how a container gets the GPU; bench/capacity.py reads the same variable
 TEXLIVE_IMAGE=${TEXLIVE_IMAGE:-texlive-report:medium-usenix}
 DOCKER_BUILD_ARGS=${DOCKER_BUILD_ARGS:-}
 STREAMSPLAT=$ROOT/third_party/StreamSplat
@@ -112,9 +113,9 @@ smoke() {  # G16's back-to-back step 0 for both arms, and G8's full-precision qu
   if [ ! -f "$OUT/quality.done" ]; then
     rm -rf "$OUT/depth" "$OUT/windows.jsonl"
     wait_free
-    in_image "--gpus all" "$OUT" python "$ROOT/experiments/streamsplat-repro/davis_eval.py" depth "$frames" "$OUT/depth" $short \
+    in_image "$DOCKER_GPUS" "$OUT" python "$ROOT/experiments/streamsplat-repro/davis_eval.py" depth "$frames" "$OUT/depth" $short \
       > "$OUT/depth.log" 2>&1 || { echo "depth maps failed; read $OUT/depth.log"; exit 1; }
-    in_image "--gpus all" "$OUT" python "$ROOT/experiments/streamsplat-repro/davis_eval.py" eval "$frames" "$OUT/depth" \
+    in_image "$DOCKER_GPUS" "$OUT" python "$ROOT/experiments/streamsplat-repro/davis_eval.py" eval "$frames" "$OUT/depth" \
       "$OUT/windows.jsonl" val $short > "$OUT/eval.log" 2>&1 || { echo "evaluation failed; read $OUT/eval.log"; exit 1; }
     touch "$OUT/quality.done"
   fi
