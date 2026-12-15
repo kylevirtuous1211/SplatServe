@@ -6,6 +6,7 @@
 // The camera stays `distance` away from `pivot`, turned by yaw (around the vertical axis) and
 // pitch (around the camera's horizontal axis). Zoom narrows the field of view instead of moving
 // the camera, so the near-orthographic look of the 3D view (ssu.ts, FOV_3D) is kept.
+// A static scene moves the home view once, with setHome; the views and reset are relative to it.
 // Conventions (camera.ts): the camera looks along its local +z and its local +y points down the
 // screen; camera.rotation is the world-to-camera rotation.
 import { mat4, vec3, type Mat4, type Vec3 } from 'wgpu-matrix';
@@ -28,6 +29,8 @@ export class OrbitControl {
     zoom = 1;
     readonly pivot: Vec3;
     private readonly home: Vec3;
+    private homeYaw = 0;
+    private homePitch = 0;
     private readonly toWorld: Mat4 = mat4.identity();
     private drag: { x: number; y: number; pan: boolean } | null = null;
 
@@ -35,8 +38,8 @@ export class OrbitControl {
         private readonly camera: Camera,
         private readonly canvas: HTMLCanvasElement,
         pivot: Vec3,
-        private readonly distance: number,
-        private readonly baseFov: number,
+        public distance: number,
+        private baseFov: number,
     ) {
         this.pivot = vec3.clone(pivot);
         this.home = vec3.clone(pivot);
@@ -56,6 +59,17 @@ export class OrbitControl {
         return 2 * Math.atan(Math.tan(this.baseFov / 2) / this.zoom);
     }
 
+    // Turn around `pivot`, starting with the camera at `from` facing it, with a new field of view.
+    setHome(pivot: Vec3, from: Vec3, fov: number): void {
+        const offset = vec3.sub(pivot, from);
+        this.distance = vec3.length(offset);
+        this.homeYaw = Math.atan2(offset[0], offset[2]);
+        this.homePitch = Math.asin(-offset[1] / this.distance);
+        this.baseFov = fov;
+        vec3.copy(pivot, this.home);
+        this.reset();
+    }
+
     reset(): void {
         this.view('front');
         this.zoom = 1;
@@ -64,8 +78,8 @@ export class OrbitControl {
     }
 
     view(name: keyof typeof ORBIT_VIEWS): void {
-        this.yaw = ORBIT_VIEWS[name].yaw;
-        this.pitch = ORBIT_VIEWS[name].pitch;
+        this.yaw = this.homeYaw + ORBIT_VIEWS[name].yaw;
+        this.pitch = Math.max(-PITCH_MAX, Math.min(PITCH_MAX, this.homePitch + ORBIT_VIEWS[name].pitch));
         this.apply();
     }
 
