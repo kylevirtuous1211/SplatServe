@@ -47,3 +47,26 @@ For a time `t` (0 at the older keyframe, 1 at the newer) and a Gaussian with anc
 
 The position's second coordinate is a normalised inverse depth: where it lies in 0..1, the depth is `1 / (y * 9.8 + 0.2)`; elsewhere the renderer moves the Gaussian out of view (`y - 10`).
 The camera is fixed and orthographic: rotation `[[1, 0, 0], [0, 0, 1], [0, -1, 0]]` (world y is the viewing direction), no translation, the view spanning -1..1 in x and z, near 0 and far 10; the image is 288 x 512, background grey 0.5.
+
+## Static scenes
+
+A static update carries the user's whole scene so far instead of one view: S2Tok's live server (`bench/recon_engines.py`, `static_scene`) sends one per keyframe.
+It uses the same container, formats and q8 rule, and every update replaces the previous one; the count can grow or shrink from update to update.
+The header has `"kind": "static"` and no `anchors`, plus:
+
+- `sh_degree`: the spherical-harmonics degree `d` (1 for S2Tok), so each Gaussian has `K = (d + 1)^2` coefficients per colour channel.
+- `capacity`: the most Gaussians this stream can ever send (S2Tok: Gaussians per token times its scene-token limit, 128,000 by default); `count <= capacity`.
+- `center`, `radius`: the median position and the 90th-percentile distance from it, for the viewer's camera.
+
+| Field | Shape | Content |
+|---|---|---|
+| `xyz` | [N, 3] | world position |
+| `rot` | [N, 4] | quaternion (w, x, y, z), to be normalised |
+| `scale` | [N, 3] | natural log of the standard deviations along the rotated x, y, z axes |
+| `opacity` | [N, 1] | opacity, already activated, in 0..1 |
+| `sh` | [N, K, 3] | spherical-harmonics coefficients in the 3DGS convention: colour = 0.5 + the SH evaluation, `sh[:, 0]` is `f_dc` |
+
+The world frame is the first keyframe's camera with OpenCV axes (x right, y down, z forward), up to an unknown global scale.
+The server sends only the Gaussians with opacity above 1/255, the ones a viewer would draw.
+The viewer (`viewer/src/ssu/ssu.ts`, `evaluateStatic`) sizes its buffers for `capacity` at the first update, writes each update's rows over them and zeroes the rows past its count.
+It draws them with a 50 degree perspective camera that starts at the first keyframe's camera facing `center` and turns around it, and it sets that view once, so later updates do not move it.

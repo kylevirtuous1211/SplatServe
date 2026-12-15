@@ -6,6 +6,9 @@ One update = one message (one WebSocket binary frame, or one .ssu file), little-
   bytes 8..   the JSON header (UTF-8), padded with spaces so the payload starts at a multiple of 8
   payload     the fields in FIELDS order, each C-contiguous [count, ...], at the header's byte offsets
 
+A static update (header "kind": "static") carries a whole scene in world space instead: STATIC_FIELDS, the extra header
+keys the engine puts in pred_gs["_header"] (sh_degree, capacity, center, radius), and no anchors.
+
 Formats: fp32 and fp16 store every field as floats. q8 stores each channel (the last axis, flattened with the
 middle one) as an unsigned integer q, value = min + q * step: xyz in uint16, the other fields in uint8; min and step
 per channel are in the header. Encoding runs on the GPU and copies the payload to the host once.
@@ -16,6 +19,7 @@ import numpy as np
 
 MAGIC = b"SSU1"
 FIELDS = ("xyz", "rot", "scale", "opacity", "rgb")  # pred_gs keys; xyz [N, 2, 3], rot [N, 2, 4], scale [N, 2], opacity [N, 3], rgb [N, 3]
+STATIC_FIELDS = ("xyz", "rot", "scale", "opacity", "sh")  # xyz [N, 3], rot [N, 4] wxyz, scale [N, 3] log, opacity [N, 1], sh [N, K, 3]
 FORMATS = ("fp32", "fp16", "q8")
 Q8_BITS = {"xyz": 16}  # every other field 8
 
@@ -24,8 +28,9 @@ def encode(pred_gs, slot, fmt, meta):
     """One user's update (row slot of the batch) as bytes. pred_gs holds GPU tensors [B, N, ...]; meta is a dict of
     JSON values copied into the header (user, keyframe, release, ...)."""
     import torch
+    static = pred_gs.get("_kind") == "static"
     parts, fields, offset = [], [], 0
-    for name in FIELDS:
+    for name in STATIC_FIELDS if static else FIELDS:
         value = pred_gs[name][slot].float()  # [N, ...]
         shape = list(value.shape)
         entry = {"name": name, "shape": shape}
@@ -54,7 +59,8 @@ def encode(pred_gs, slot, fmt, meta):
         for key in ("min", "step"):
             if key in entry:
                 entry[key] = entry[key].tolist()
-    header = json.dumps({"format": fmt, "count": fields[0]["shape"][0], "anchors": [0.0, 1.0], "fields": fields, **meta},
+    kind = {"kind": "static", **pred_gs["_header"]} if static else {"anchors": [0.0, 1.0]}
+    header = json.dumps({"format": fmt, "count": fields[0]["shape"][0], **kind, "fields": fields, **meta},
                         separators=(",", ":")).encode()
     header += b" " * (-(8 + len(header)) % 8)
     return MAGIC + struct.pack("<I", len(header)) + header + payload.numpy().tobytes()
