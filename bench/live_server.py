@@ -14,6 +14,8 @@ this module puts the pieces those experiments kept behind one WebSocket port:
 Routes, on one port (default 127.0.0.1:8765), as issue #20 and its comments fix them:
   ws /user[?weight=w]    one browser per user: admitted / capture / config (JSON) and SSU1 (binary) down; JPEG
                          (binary, after a capture) and {"event": "shown", "keyframe": k} up. Rejected: close 4001.
+                         {"event": "reset"} up drops the user's scene; {"event": "reset", "keyframe": k} down
+                         acknowledges it, and every result after it starts from keyframe k.
                          w counts only with --policy wfq --allow-weight, clamped to [0.1, 100]; not a finite
                          number: close 4002.
   ws /control[?preview=1] dashboards: snapshot / admitted / rejected / config / left / update / shown / drop / error /
@@ -151,6 +153,7 @@ class User:
         self.last_message, self.state_bytes = None, 0  # the last SSU1 result (for snapshots); cached features' size
         self.decoding, self.next_release = 0, None  # JPEGs on the decoder threads; the next capture's time
         self.idle_suspended = False  # suspended by its own page going to the background, not by the operator
+        self.fresh_from = 0  # keyframes below it belong to a scene the user reset
 
 
 class Engine:
@@ -287,7 +290,7 @@ class Server:
                 else:  # round-robin: the first rank after the last one served (G21)
                     rank = min(ranks, key=lambda r: (r - self.last_served - 1) % self.args.max_users)
                 user, keyframe, release, frame = self.jobs.pop(rank)
-            if not user.active:
+            if not user.active or keyframe < user.fresh_from:
                 continue
             start = now()
             try:
@@ -417,6 +420,8 @@ class Server:
             self.cond.notify()
 
     def deliver(self, user, keyframe, release, end, service, message, reserved):
+        if keyframe < user.fresh_from:
+            return
         self.broadcast({"event": "update", "rank": user.rank, "keyframe": keyframe, "latency": end - release,
                         "service": service, "batch": 1, "reserved": reserved}, binary=message)
         if not user.active:
@@ -521,6 +526,8 @@ class Server:
                         self.shown(user, event["keyframe"])
                     elif event.get("event") in ("idle", "active"):
                         await self.user_idle(user, event["event"] == "idle")
+                    elif event.get("event") == "reset":
+                        await self.reset(user)
                     elif event.get("event") == "profile":  # a user resizing its own session
                         reply = await self.command({"cmd": "profile", "rank": rank, "profile": event.get("profile")})
                         if not reply["ok"]:
@@ -603,6 +610,16 @@ class Server:
             if not self.fits(user.period):
                 break
             await self.set_state(user, "running")
+
+    async def reset(self, user):
+        """Drops the user's scene: its queued and in-flight keyframes, its unsent result and its model state; the
+        next keyframe primes a new one."""
+        user.fresh_from, user.waiting, user.outbox, user.last_message = user.next_keyframe, None, None, None
+        with self.cond:
+            self.jobs.pop(user.rank, None)
+        await self.on_gpu(lambda: setattr(user, "previous", None))
+        await self.safe_send(user.socket, json.dumps({"event": "reset", "t": now(), "keyframe": user.fresh_from}))
+        self.broadcast({"event": "reset", "rank": user.rank, "keyframe": user.fresh_from})
 
     async def user_idle(self, user, idle):
         user.idle = idle
