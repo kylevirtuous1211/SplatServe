@@ -15,10 +15,18 @@
 # its timeout to every recovery measured here.
 # Every server is G22's configuration: OptD with pinned frames, ViT-L depth (--batch 1 --cache --bf16 --nosync
 # --no-checkpointing --graphs --depth-bf16 --pinned-inputs), compile off, time-slicing, one server.
-# Load: 10 users at 1 Hz, phases evenly staggered, 3 warm-ups, 90 s (G16's protocol, below G22's capacity of 15).
+# Load: N users at 1 Hz, phases evenly staggered, 3 warm-ups, 90 s (G16's protocol). N is chosen by step 0.5 on the
+# machine that runs, at most 10 (the plan's value: G21's and G31's 10-user protocol, below G22's capacity of 15).
 # Arms: cold and standby, interleaved, 3 repeats each.
 # Step 0: one short run per arm (2 users, 40 s, fault at 3 s, 1 warm-up) through the bug checks before any timed run;
 # it checks the mechanics only and sets no prediction.
+# Step 0.5, the load ramp: the same server without a fault at N = 6, 8, 10, 12, 14, 16 users, 40 s each, once each,
+# rising, until the first N that does not hold (a user misses the 1 s SLO or its updates, an OOM, or the worst p95 is
+# above 0.10 s). N* is the last N that held; the timed runs use N = min(10, floor(2 N* / 3)), so that the replacement
+# has room to catch up after the takeover (below capacity, p95 is flat and jumps to seconds past it: G22, G36). If 6
+# does not hold the machine is not in a state to measure (exit 1, not a result); if 16 holds, N = 10. The choice and
+# every point's p95 go to ramp/choice.json, which the timed runs and the report read (resumable). The ramp's worst p95
+# at the held grid point nearest N (the larger on a tie) is the machine's unloaded latency, P4's and P5's reference.
 # Bug checks (exit 3): fault.json shows that the primary exited non-zero; every user has exactly one fault line, all at
 # the same time, 20-21.5 s after go (user 0's first update released at or after go + 20 s); every keyframe of every
 # user is handled exactly once across the processes; every drop is an outage drop released before the takeover; no
@@ -37,9 +45,16 @@
 #      standby is not needed") if any user's is under 5 s.
 #   P2 standby: every user's recovery <= 2 s, and every user loses <= 2 keyframes to the outage.
 #   P3 the standby's median recovery <= 1/10 of cold's.
-#   P4 cost: before the fault, the standby arm's worst p95 is within 10 ms of cold's, both <= 0.08 s; the standby adds
-#      3.5-5.0 GiB of whole-GPU memory (G26's P3 range). The standby costs memory, not latency.
-#   P5 from 3 s after the takeover, every user's p95 <= 0.10 s in both arms (back at G22's level).
+#   P4 cost: before the fault, the standby arm's worst p95 is within 10 ms of cold's, both <= 1.5x the ramp's worst p95
+#      at the chosen N (was: <= 0.08 s, G22's level on the Ada); the standby adds 3.5-5.0 GiB of whole-GPU memory
+#      (G26's P3 range). The standby costs memory, not latency.
+#   P5 from 3 s after the takeover, every user's p95 <= 1.5x the ramp's worst p95 at the chosen N in both arms (was:
+#      <= 0.10 s, G22's level): back at the machine's unloaded latency.
+# Amended 2026-12-15, approved in plan mode before any run: step 0.5 added after G36 found that the driver update
+# lowered the Ada's capacity (the plan's 10 users may be near its capacity today); P4's and P5's absolute latency
+# thresholds tied to the ramp so that the same rule holds on another GPU. First environment: meow4 (RTX 5080, 16 GB,
+# driver 580.196.07, image streamsplat:5d686e9-cu128 built with torch 2.7.1+cu128, smoke-checked against G8's quality);
+# the RTX 6000 Ada with the pinned image is the second. Absolute numbers are not compared across the two.
 #
 # Usage: bash experiments/isolation/run_G44_failover.sh           (resumable)
 #        bash experiments/isolation/run_G44_failover.sh metrics   (re-derive outputs/isolation/G44/metrics.json)
@@ -51,15 +66,20 @@ OUT=${G44_OUT:-outputs/isolation/G44}
 OPTD="--batch 1 --cache --bf16 --nosync --no-checkpointing --graphs --depth-bf16 --pinned-inputs"
 COMMON=(--model streamsplat --no-compile)
 ARMS="cold standby"
-N=10
+N_MAX=10
+GRID="6 8 10 12 14 16"
+RAMP_DURATION=40
+RAMP_P95_MAX=0.10
+SLACK=1.5  # P4's and P5's threshold: SLACK x the ramp's worst p95 at the chosen N
 DURATION=90
 FAULT_AT=20
 STREAMSPLAT=$(readlink -f third_party/StreamSplat)
+IMAGE=${STREAMSPLAT_IMAGE:-streamsplat:5d686e9}  # bench/capacity.py reads the same variable
 mkdir -p "$OUT/checks"
 
 in_image() {  # in_image <python args...>: run python in the StreamSplat image (the probe imports torch via capacity)
   docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONPATH="$STREAMSPLAT" -w "$PWD" \
-    -v "$PWD:$PWD:ro" -v "$STREAMSPLAT:$STREAMSPLAT:ro" streamsplat:5d686e9 python "$@"
+    -v "$PWD:$PWD:ro" -v "$STREAMSPLAT:$STREAMSPLAT:ro" "$IMAGE" python "$@"
 }
 
 check_run() {  # check_run <arm> <run-dir> <fault-at>: the bug checks of the header
@@ -123,12 +143,53 @@ print(f"recovery median {fmt(statistics.median(recovery) if recovery else None)}
 EOF
 }
 
+holds() {  # holds <run-dir>: "yes <worst p95> <gpu MiB>" or "no <worst p95> <gpu MiB>" by the header's step 0.5 rule
+  "$PY" - "$1" "$RAMP_P95_MAX" <<'EOF'
+import json, sys
+from pathlib import Path
+summary = json.loads((Path(sys.argv[1]) / "summary.json").read_text()); users = summary["users"]
+p95 = max((user["lat_p95"] if user["lat_p95"] is not None else 99) for user in users)
+held = summary["all_meet_slo"] and not any(user["oom"] for user in users) and p95 <= float(sys.argv[2])
+print("yes" if held else "no", "%.4f" % p95, summary["gpu_mem_mib_max"])
+EOF
+}
+
+ramp() {  # step 0.5: writes $OUT/ramp/choice.json and prints the chosen N; reads the file if it is there (resumable)
+  local choice=$OUT/ramp/choice.json users run result
+  if [ ! -f "$choice" ]; then
+    local points=() last_held=
+    for users in $GRID; do
+      run=$OUT/ramp/n$users
+      measure "$run" contaminated "${COMMON[@]}" --n "$users" --period 1 --slo 1 --duration "$RAMP_DURATION" --warmup 3 \
+        $OPTD || return 1
+      result=$(holds "$run")
+      echo "ramp n=$users: $result" >&2
+      points+=("$users $result")
+      case $result in yes*) last_held=$users ;; *) break ;; esac
+    done
+    [ -z "$last_held" ] && { echo "the server does not hold 6 users: the machine is not in a state to measure" >&2; return 1; }
+    "$PY" - "$choice" "$N_MAX" "$last_held" "${points[@]}" <<'EOF'
+import json, sys
+from pathlib import Path
+choice, n_max, held = Path(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
+points = [{"n": int(n), "holds": held == "yes", "p95_worst": float(p95), "gpu_mem_mib_max": None if mib == "None" else int(mib)}
+          for n, held, p95, mib in (line.split() for line in sys.argv[4:])]
+n = min(n_max, held * 2 // 3)
+nearest = min((p for p in points if p["holds"]), key=lambda p: (abs(p["n"] - n), -p["n"]))  # the held point nearest N
+choice.write_text(json.dumps({"grid": points, "n_star": held, "n": n, "ramp_p95": nearest["p95_worst"], "ramp_p95_at": nearest["n"]},
+                             indent=1))
+EOF
+  fi
+  "$PY" -c 'import json, sys; print(json.load(open(sys.argv[1]))["n"])' "$choice"
+}
+
 report() {
-  "$PY" - "$OUT" "$ARMS" <<'EOF'
+  "$PY" - "$OUT" "$ARMS" "$SLACK" <<'EOF'
 import json, statistics, sys
 from pathlib import Path
-out, arms = Path(sys.argv[1]), sys.argv[2].split()
+out, arms, slack = Path(sys.argv[1]), sys.argv[2].split(), float(sys.argv[3])
 mean = lambda values: statistics.mean(values) if values else None
+choice = json.loads((out / "ramp/choice.json").read_text()) if (out / "ramp/choice.json").exists() else None
 
 def run_numbers(run):
     summary = json.loads((run / "summary.json").read_text())
@@ -141,7 +202,7 @@ def run_numbers(run):
             "gpu_mem_mib_pre_fault": summary["fault"]["gpu_mem_mib_pre_fault"],
             "gpu_mem_mib_max": summary["fault"]["gpu_mem_mib_max"], "phases": summary["fault"]["phases"]}
 
-metrics = {"runs": {}, "arms": {}}
+metrics = {"runs": {}, "arms": {}, "ramp": choice}
 for arm in arms:
     runs = {run.name: run_numbers(run) for run in sorted((out / arm).glob("r*")) if (run / "summary.json").exists()}
     metrics["runs"][arm] = runs
@@ -172,6 +233,8 @@ def every(arm, key, test):  # None when an arm has no runs
     return all(value is not None and test(value) for value in values) if values else None
 
 checks = {}
+limit = slack * choice["ramp_p95"] if choice and choice.get("ramp_p95") is not None else None  # P4's and P5's p95 threshold
+metrics["p95_limit"] = limit
 checks["P1"] = verdict(every("cold", "recovery", lambda value: 10 <= value <= 60))
 cold_known = [value for numbers in metrics["runs"].get("cold", {}).values() for value in numbers["recovery"] if value is not None]
 checks["P1_any_user_under_5s"] = any(value < 5 for value in cold_known) if cold_known else None  # P1's refutation
@@ -183,15 +246,22 @@ if cold.get("pre_p95_worst_mean") and standby.get("pre_p95_worst_mean") and cold
         and standby.get("gpu_mem_mib_pre_fault_mean"):
     added_gib = (standby["gpu_mem_mib_pre_fault_mean"] - cold["gpu_mem_mib_pre_fault_mean"]) / 1024
     metrics["standby_added_gib"] = added_gib
-    checks["P4"] = verdict(abs(standby["pre_p95_worst_mean"] - cold["pre_p95_worst_mean"]) <= 0.010
-                           and max(standby["pre_p95_worst_mean"], cold["pre_p95_worst_mean"]) <= 0.08
-                           and 3.5 <= added_gib <= 5.0)
-p5 = [every(arm, "post_p95", lambda value: value <= 0.10) for arm in ("cold", "standby")]
+    if limit is not None:
+        checks["P4"] = verdict(abs(standby["pre_p95_worst_mean"] - cold["pre_p95_worst_mean"]) <= 0.010
+                               and max(standby["pre_p95_worst_mean"], cold["pre_p95_worst_mean"]) <= limit
+                               and 3.5 <= added_gib <= 5.0)
+p5 = [every(arm, "post_p95", lambda value: value <= limit) for arm in ("cold", "standby")] if limit is not None else [None]
 checks["P5"] = verdict(None if None in p5 else all(p5))
 metrics["predictions"] = checks
 (out / "metrics.json").write_text(json.dumps(metrics, indent=1))
 
 fmt = lambda value, spec="%.3f": "-" if value is None else spec % value
+if choice:
+    print("ramp: N | holds | worst p95 (s) | GPU MiB max")
+    for point in choice["grid"]:
+        print(f"  {point['n']} | {'yes' if point['holds'] else 'no'} | {fmt(point['p95_worst'], '%.4f')} | {fmt(point['gpu_mem_mib_max'], '%d')}")
+    print(f"ramp: N* = {choice['n_star']}, timed runs at N = {choice['n']}, P4/P5 p95 limit {fmt(limit)} s "
+          f"({slack:g}x the ramp's {fmt(choice['ramp_p95'], '%.4f')} at N = {choice['ramp_p95_at']})")
 print("arm | runs | users recovered | recovery median, min, max (s) | gap max (s) | outage drops max | "
       "worst p95 before (s) | p95 after, max (s) | GPU MiB before the fault")
 for arm, numbers in metrics["arms"].items():
@@ -227,6 +297,10 @@ for arm in $ARMS; do
   check_run "$arm" "$run" 3
   echo "step 0 $arm: bug checks passed; $(line "$run")"
 done
+
+# step 0.5: the load ramp picks N for this machine
+N=$(ramp) || exit 1
+echo "step 0.5: timed runs at N = $N"
 
 # step 1: the timed runs, arms interleaved
 for rep in 1 2 3; do
