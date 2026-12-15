@@ -22,7 +22,8 @@
 # it checks the mechanics only and sets no prediction.
 # Step 0.5, the load ramp: the same server without a fault at N = 6, 8, 10, 12, 14, 16 users, 40 s each, once each,
 # rising, until the first N that does not hold (a user misses the 1 s SLO or its updates, an OOM, or the worst p95 is
-# above 0.10 s). N* is the last N that held; the timed runs use N = min(10, floor(2 N* / 3)), so that the replacement
+# above twice the lowest point's worst p95: below capacity p95 is flat at the service time, past it in seconds; the
+# lowest point itself must meet the SLO or the machine is not in a state to measure). N* is the last N that held; the timed runs use N = min(10, floor(2 N* / 3)), so that the replacement
 # has room to catch up after the takeover (below capacity, p95 is flat and jumps to seconds past it: G22, G36). If 6
 # does not hold the machine is not in a state to measure (exit 1, not a result); if 16 holds, N = 10. The choice and
 # every point's p95 go to ramp/choice.json, which the timed runs and the report read (resumable). The ramp's worst p95
@@ -55,6 +56,9 @@
 # thresholds tied to the ramp so that the same rule holds on another GPU. First environment: meow4 (RTX 5080, 16 GB,
 # driver 580.196.07, image streamsplat:5d686e9-cu128 built with torch 2.7.1+cu128, smoke-checked against G8's quality);
 # the RTX 6000 Ada with the pinned image is the second. Absolute numbers are not compared across the two.
+# 2026-12-16, after step 0 and the first ramp point on meow4, before any timed run: the ramp's own threshold was still
+# the Ada's absolute 0.10 s, which the 5080's unloaded p95 (0.118 s; its service time is 117 ms against the Ada's 65)
+# never meets, so the ramp stopped at 6 users with all 6 within the SLO; the threshold became 2x the lowest point's p95.
 # Environment adaptation, no logic change: bench/capacity.py and reproduce.sh read DOCKER_GPUS for the docker GPU flag
 # (meow4's Docker 29.10 rejects --gpus all; --device nvidia.com/gpu=all works), and this file reads STREAMSPLAT_IMAGE.
 #
@@ -71,7 +75,7 @@ ARMS="cold standby"
 N_MAX=10
 GRID="6 8 10 12 14 16"
 RAMP_DURATION=40
-RAMP_P95_MAX=0.10
+RAMP_P95_FACTOR=2  # a point holds while its worst p95 is within this factor of the lowest point's
 SLACK=1.5  # P4's and P5's threshold: SLACK x the ramp's worst p95 at the chosen N
 DURATION=90
 FAULT_AT=20
@@ -145,8 +149,8 @@ print(f"recovery median {fmt(statistics.median(recovery) if recovery else None)}
 EOF
 }
 
-holds() {  # holds <run-dir>: "yes <worst p95> <gpu MiB>" or "no <worst p95> <gpu MiB>" by the header's step 0.5 rule
-  "$PY" - "$1" "$RAMP_P95_MAX" <<'EOF'
+holds() {  # holds <run-dir> <p95 limit>: "yes <worst p95> <gpu MiB>" or "no ..." by the header's step 0.5 rule
+  "$PY" - "$1" "$2" <<'EOF'
 import json, sys
 from pathlib import Path
 summary = json.loads((Path(sys.argv[1]) / "summary.json").read_text()); users = summary["users"]
@@ -159,17 +163,18 @@ EOF
 ramp() {  # step 0.5: writes $OUT/ramp/choice.json and prints the chosen N; reads the file if it is there (resumable)
   local choice=$OUT/ramp/choice.json users run result
   if [ ! -f "$choice" ]; then
-    local points=() last_held=
+    local points=() last_held= limit=99
     for users in $GRID; do
       run=$OUT/ramp/n$users
       measure "$run" contaminated "${COMMON[@]}" --n "$users" --period 1 --slo 1 --duration "$RAMP_DURATION" --warmup 3 \
         $OPTD || return 1
-      result=$(holds "$run")
-      echo "ramp n=$users: $result" >&2
+      result=$(holds "$run" "$limit")
+      [ "$limit" = 99 ] && limit=$(awk -v f="$RAMP_P95_FACTOR" '{printf "%.4f", f * $2}' <<<"$result")  # from the lowest point
+      echo "ramp n=$users: $result (limit $limit)" >&2
       points+=("$users $result")
       case $result in yes*) last_held=$users ;; *) break ;; esac
     done
-    [ -z "$last_held" ] && { echo "the server does not hold 6 users: the machine is not in a state to measure" >&2; return 1; }
+    [ -z "$last_held" ] && { echo "the server does not hold ${GRID%% *} users within the SLO: the machine is not in a state to measure" >&2; return 1; }
     "$PY" - "$choice" "$N_MAX" "$last_held" "${points[@]}" <<'EOF'
 import json, sys
 from pathlib import Path
