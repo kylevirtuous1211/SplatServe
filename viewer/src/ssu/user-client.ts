@@ -52,7 +52,7 @@ const NOTES: Record<Source, string> = {
 async function startCamera(): Promise<boolean> {
     if (stream) return true;
     try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
         video.srcObject = stream;
         await video.play();
         return true;
@@ -243,10 +243,18 @@ const viewer = $('viewer') as HTMLIFrameElement;
 viewer.src = `./?model_url=stream.ssu&ssu_external=1&ssu_label=0${viewerQuery(params)}`;
 let viewerReady = false;
 let waiting: ArrayBuffer | null = null;
+let clearing = false;   // a reset is on its way to the server: results of the old scene are still arriving
 
 function toViewer(buffer: ArrayBuffer) {
     if (!viewerReady) { waiting = buffer; return; }
     viewer.contentWindow!.postMessage({ type: 'ssu', buffer }, window.location.origin, [buffer]);
+}
+
+function clearViewer() {
+    viewerReady = false;
+    waiting = null;
+    viewer.classList.remove('ready');
+    viewer.contentWindow!.location.reload();
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -301,6 +309,8 @@ document.addEventListener('visibilitychange', () => {
 function connect(resume?: string) {
     if (ws && !resume) return;
     retryResume = undefined;
+    clearing = false;
+    if (!resume && viewer.classList.contains('ready')) clearViewer();
     const old = resume ? ws : null;
     setConn(resume ? 'Migrating' : 'Connecting', 'wait');
     // weight=<n> is passed to the server (#28: with --policy wfq --allow-weight this user gets n shares of the GPU, G32)
@@ -314,7 +324,7 @@ function connect(resume?: string) {
     $('connect').textContent = 'Disconnect';
 
     socket.onmessage = async (e) => {
-        if (e.data instanceof ArrayBuffer) { toViewer(e.data); return; }
+        if (e.data instanceof ArrayBuffer) { if (!clearing) toViewer(e.data); return; }
         const m = JSON.parse(e.data);
         if (m.event === 'migrate') {   // SplatVisor live migration: follow the session to its new server
             server = String(m.url).replace(/\/$/, '');
@@ -333,6 +343,9 @@ function connect(resume?: string) {
             $('s-rank').textContent = String(rank);
             showState(m.state ?? 'running', m.profile);
             if (m.migrated) { $('state-note').textContent = `Session moved to ${server.replace(/^wss?:\/\//, '')}, together with its 3D state.`; $('state-note').hidden = false; }
+        } else if (m.event === 'reset') {
+            clearing = false;
+            clearViewer();
         } else if (m.event === 'config') {
             showConfig(m.period, m.quality);
             showState(m.state, m.profile);
@@ -372,6 +385,11 @@ function showConfig(period: number, quality: number | null) {
 
 let retryResume: string | undefined;   // a migration this browser could not follow: Connect tries it again (30 s)
 $('connect').onclick = () => { if (ws) ws.close(1000); else { const r = retryResume; retryResume = undefined; connect(r); } };
+$('clear').onclick = () => {
+    if (ws?.readyState !== WebSocket.OPEN || rank < 0) { clearViewer(); return; }
+    clearing = true;
+    ws.send(JSON.stringify({ event: 'reset' }));
+};
 
 window.addEventListener('message', (e: MessageEvent) => {
     if (e.origin !== window.location.origin || e.source !== viewer.contentWindow) return;
