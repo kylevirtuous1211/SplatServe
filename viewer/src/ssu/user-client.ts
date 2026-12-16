@@ -244,11 +244,18 @@ document.addEventListener('visibilitychange', () => {
 
 // resume: a live migration's token; the old socket stays open (its last result may still arrive) until the new
 // server admits the session.
-function connect(resume?: string) {
+// G45 HA: after an abnormal close (the server died; bench/live_ha.py closed us) the page reconnects by itself, 0.5 s
+// then doubling to 2 s, until it is admitted again or the user presses 中斷. With ?ha=resume in the page URL it
+// reconnects with the session token from `admitted` (needs the server's snapshot hooks); by default it joins anew.
+let reconnectDelay = 500, reconnectTimer: number | undefined, session: string | undefined;
+const HA_RESUME = params.get('ha') === 'resume';
+
+function connect(resume?: string, reconnecting = false) {
     if (ws && !resume) return;
     retryResume = undefined;
-    const old = resume ? ws : null;
-    setConn(resume ? '搬移中' : '連線中', 'wait');
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = undefined; }
+    const old = resume && !reconnecting ? ws : null;
+    setConn(reconnecting ? 'server 離線，重新連線中' : resume ? '搬移中' : '連線中', 'wait');
     // weight=<n> is passed to the server (#28: with --policy wfq --allow-weight this user gets n shares of the GPU, G32)
     const weight = params.get('weight');
     const query = new URLSearchParams(resume ? { resume } : { profile });
@@ -270,6 +277,8 @@ function connect(resume?: string) {
         }
         if (m.event === 'admitted') {
             admitted = true;
+            reconnectDelay = 500;
+            if (typeof m.session === 'string') session = m.session;
             if (old) { old.onclose = null; old.close(1000); }
             rank = m.rank;
             setConn(`已加入 · user ${rank}`, 'live');
@@ -308,6 +317,13 @@ function connect(resume?: string) {
         $('connect').textContent = '連線';
         // the server may not be up yet; a refusal (4001 full, 4002 bad weight) would only repeat
         if (MEASURE && phase !== 'done' && e.code !== 4001 && e.code !== 4002) setTimeout(connect, 2000);
+        // G45 HA: not our own close (1000), not a refusal, not a migration we could not follow: reconnect
+        if (!MEASURE && e.code !== 1000 && e.code !== 4001 && e.code !== 4002 && !(resume && !admitted && !reconnecting)) {
+            setConn(`server 離線，${(reconnectDelay / 1000).toFixed(1)} 秒後重新連線`, 'wait');
+            $('connect').textContent = '中斷';
+            reconnectTimer = window.setTimeout(() => connect(HA_RESUME ? session : undefined, true), reconnectDelay);
+            reconnectDelay = Math.min(2000, reconnectDelay * 2);
+        }
     };
 }
 
@@ -317,7 +333,10 @@ function showConfig(period: number, quality: number) {
 }
 
 let retryResume: string | undefined;   // a migration this browser could not follow: 連線 tries it again (30 s)
-$('connect').onclick = () => { if (ws) ws.close(1000); else { const r = retryResume; retryResume = undefined; connect(r); } };
+$('connect').onclick = () => {
+    if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = undefined; setConn('已結束', ''); $('connect').textContent = '連線'; return; }
+    if (ws) ws.close(1000); else { const r = retryResume; retryResume = undefined; connect(r); }
+};
 
 window.addEventListener('message', (e: MessageEvent) => {
     if (e.origin !== window.location.origin || e.source !== viewer.contentWindow) return;
