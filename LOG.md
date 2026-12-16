@@ -3025,6 +3025,60 @@ G43's 11 users was a one-stream bound at a 78 ms median update; the capacity mea
 
 ---
 
+## G46 - When twice G45b's capacity (10 S2Tok users) join within 2.25 s, the live server's admission admits all 10, because it charges each one the 60 ms update of an empty scene; as their scenes grow, all 10 miss the SLO (worst p95 1.11 s, 138 of 178 results each) and 407 keyframes are dropped, the same in both repeats
+
+**Question.**
+When many S2Tok users join at once, does the live server's admission admit more users than it can serve once their scenes grow?
+The server admits a user while (admitted + 1) / period is at most 0.89 times its estimated update rate, one estimate charged to every user, which starts from the warm-up and then follows the measured updates; an S2Tok update is cheap while a scene is small and about 2.5 times slower once it is full (G45b).
+
+**Setup.**
+- Lane: the report's main table; registered in plan mode on 2026-12-16 (step 3 of the capacity plan), the hypothesis fixed in the runner's header before any run.
+- Runs 2026-12-16 11:54-12:01Z on this machine's RTX 6000 Ada, driver 595.112.07, commit 6606417 (clean).
+- G45b's server, users and checks, with the server's own admission (`--admission-margin 0.89`, its default since G19).
+- 10 users offered (2 x G45b's capacity of 5), joining 0.25 s apart, all on G45b's step 2 scene (bonsai), 180 s each; 2 repeats.
+- Contamination: only the server on the GPU, the CPUs under 4% busy, in both runs.
+
+**Pre-registered hypothesis.**
+The server admits more than the capacity, and some admitted users miss the SLO or lose keyframes.
+Refuted if, in both repeats, at most 5 users are admitted, every admitted user meets the SLO and no keyframe is dropped.
+
+**Command.**
+```
+bash experiments/capacity/run_G46_s2tok-admission.sh            # after G45b
+bash experiments/capacity/run_G46_s2tok-admission.sh metrics    # outputs/capacity/G46/metrics.json
+```
+
+**Results.**
+
+| | r1 | r2 |
+|---|---|---|
+| admitted of 10 offered | 10 | 10 |
+| admitted users missing the SLO | 10 | 10 |
+| results per user, of 178 | 138 | 138 |
+| worst e2e p95 | 1.107 s | 1.110 s |
+| median user's e2e p50 | 0.356 s | 0.359 s |
+| keyframes dropped (queue, latest-wins) | 407 | 407 |
+| updates per second | 7.62 | 7.62 |
+| update p50 / p95 | 120 / 180 ms | 121 / 179 ms |
+| loop busy, whole run | 0.94 | 0.94 |
+| egress | 105 Mbit/s | 105 Mbit/s |
+
+- The admission's load at each join, from the events, rose by 0.06 per user to 0.599 at the tenth, below 0.89, so no one was refused.
+- The hypothesis holds in both repeats: twice the capacity was admitted and every admitted user missed the SLO.
+- A dropped keyframe is a view that never enters that user's scene, so the over-admission costs scene coverage as well as latency.
+- On bonsai the memories fill late (G45b), so the overload builds over the session; on a scene that fills early it would come sooner, not run.
+
+**What it means.**
+- With S2Tok the admission's single estimate, taken while scenes are empty, charges each user about 40% of what the user will cost once the scene is full, so a crowd that joins together is admitted on the cheap cost.
+- A fix charges every user the full-scene cost (157 ms on these scenes) or re-checks as scenes grow; no fix is part of this entry.
+
+**Overturns.** Nothing refuted.
+G19's admission kept every admitted user within the SLO with StreamSplat, whose update cost does not grow; that result does not carry to S2Tok.
+
+**Files.** `experiments/capacity/run_G46_s2tok-admission.sh`, with G45b's; raw outputs under `outputs/capacity/G46/` (untracked).
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
