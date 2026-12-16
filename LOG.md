@@ -2556,6 +2556,82 @@ bash experiments/visor/run_G40_preempt-polling.sh metrics      # outputs/visor/G
 
 **Files.** `experiments/visor/run_G40_preempt-polling.sh`, `experiments/visor/g40.py` (with `g39.py`'s part C); raw outputs under `outputs/visor/G40/` (untracked).
 
+## G45 - On the live server with real WebSocket users, a warm standby behind a proxy brings every user's next result back 1.7-2.6 s after the server process is killed, against 12.2-13.1 s with a cold restart, for 2.25 GiB of GPU memory, under 1 ms of proxy latency and no latency before the fault; half of the standby's 2 s is the server priming a rejoining user on keyframe 0, which a restored snapshot would remove (meow4, RTX 5080)
+
+**Question.**
+Issue #42, fault tolerance on the real system.
+G44 measured what a warm standby buys on `bench/capacity.py`'s simulated users (meow4: 1.3 s and no keyframe lost against a 13 s cold restart). Does the same hold on the live server (`bench/live_server.py`, SplatVisor branch) with real WebSocket users who must notice the death and reconnect, and what do the pieces that make it deployable cost: a proxy that holds the public port, and the standby's GPU memory?
+Registered in plan mode, approved 2026-12-16; the registration is the runner header (a23d5de).
+
+**Setup.**
+- Lane: exploratory; branch `feat/live-ha` from `feat/visor` (PR #36). `bench/live_server.py`, `bench/live.sh` and `probes/live_client.py` are not changed.
+- `bench/live_ha.py` (fdc215d): holds the public port 8765 as a TCP proxy and supervisor, runs the live server in a container behind it on 8771 (the `docker run` of `live.sh`, with the port, the name and `DOCKER_GPUS` as parameters) and, in standby mode, a second one on 8772, set up and warmed up beside it. When the active server's docker client exits it switches to the standby (or, cold, starts a new server and holds new connections until it is ready), and in standby mode starts another standby. The proxy copies bytes; the pages, the dashboard and splatctl keep their URLs. `--fault-at S` runs `docker kill --signal=KILL` on the active server S seconds after the first `/user` connection.
+- Users: `probes/live_failover_client.py`, 5 headless users at 1 Hz joining 0.5 s apart, 60 s, reconnecting after an abnormal close as `viewer/src/ssu/user-client.ts` now does (0.5 s, doubling to 2 s). A reconnecting user joins anew: admission, a new capture slot, keyframes from 0.
+- Server: the live server's defaults (ViT-S depth, round-robin, admission, q8, period 1 s), as Kyle's G34.
+- Arms `cold` and `standby`, interleaved, 3 repeats each; the fault 20 s after the first user. Step 0: each arm with 2 users, 30 s, fault at 5 s; and two 2-user 30 s runs without a fault, `proxied` (through 8765) and `direct` (to 8771), for P4.
+- Bug checks, exit 3 on failure, all passed: `probes/live_ha_check.py` (LIVE_HA_OK: both modes against fake backends without a GPU); per run exactly one fault, one death of the active server and one switch, the fault 20-22 s after the first user; every user admitted, reconnected after the death and served after it; no result between the death and the switch; the standby arm's switch from the standby; the client's protocol checks (LIVE_FAILOVER_CLIENT_OK).
+- Environment as G44's: meow4, RTX 5080 (16 GB, driver 580.196.07), Docker 29.10.1 with `DOCKER_GPUS="--device nvidia.com/gpu=all"`, image `streamsplat:5d686e9-cu128` (sha256:8a8968aa..., torch 2.7.1+cu128, no xformers; G44's smoke: G8's quality within 0.054 dB). Absolute numbers are this machine's.
+- Run 2026-12-16: step 0 `cold` 09:25Z at a23d5de; the rest 09:55-10:09Z at 6a26628 (every `meta.json`, not dirty); 10 runs, none redone. The first attempt stopped after step 0 `cold` on a bug in the check, not the run: the server stopped at the end of the run was logged as a second death of the active server; 6a26628 labels deaths during the shutdown and the checks read the run's events only. The run directory of step 0 `cold` was kept. A second attempt started at the old commit was stopped before any run.
+- Analysis fix after the run, before this entry (e6220cb): the summary paired a capture with its result by (rank, keyframe), and a user readmitted at its old rank (user 2 in every run) gets keyframe 0 again, so results after the takeover were paired with captures before the fault: e2e after the takeover read 19-30 s, and one lost capture per affected run was counted as answered. Pairing by connection gives the numbers below from the same raw `users.json`; no verdict changes.
+
+**Command.**
+```
+STREAMSPLAT_IMAGE=streamsplat:5d686e9-cu128 DOCKER_GPUS="--device nvidia.com/gpu=all" \
+  bash experiments/isolation/run_G45_live-failover.sh           # resumable; on the Ada, without the two variables
+bash experiments/isolation/run_G45_live-failover.sh metrics   # re-derives outputs/isolation/G45/metrics.json
+bash bench/live_ha.sh --mode standby                          # the demo: same URLs as bench/live.sh
+```
+
+**Result.**
+
+Step 0, no fault, 2 users:
+
+| | e2e p50 (s) | worst e2e p95 (s) |
+|---|---|---|
+| through the proxy | 0.0742 | 0.076 |
+| direct | 0.0732 | 0.075 |
+
+Timed runs, 5 users, `docker kill` 20 s after the first user, 3 repeats each:
+
+| arm | users recovered | recovery median, min, max (s) | gap between results (s) | worst e2e p95 before (s) | worst e2e p95 from 3 s after the switch (s) | GPU MiB before the fault | server setup (s) |
+|---|---|---|---|---|---|---|---|
+| `cold` | 15/15 | 12.591, 12.188, 13.113 | 12.51-13.80 | 0.075 | 0.090 | 2812 | 9.8-10.0 |
+| `standby` | 15/15 | **1.987, 1.705, 2.557** | 1.84-3.34 | 0.074 | 0.163 | 5115 | 12.0-12.2 (both at once), 10.9 (the next standby) |
+
+Where a user's recovery goes (mean over the 15 users of each arm; the fault is the `docker kill`):
+
+| from the fault | `cold` (s) | `standby` (s) |
+|---|---|---|
+| to the user readmitted | 11.04 | 0.53 |
+| then to its first capture (its slot in the period) | 0.50 (0.08-0.98) | 0.47 (0.10-0.96) |
+| then to its first result | 1.075 | 1.075 |
+
+- **A cold restart costs every user 12.2-13.1 s** in every repeat: 0.2 s for `docker kill` to end the container, **9.8 s for the new server to set up and warm up**, about 1 s until the user's next reconnect attempt (its backoff is at 2 s by then), then its capture slot and its first result.
+- **The standby brings users back in 1.7-2.6 s**: 0.5 s to readmission (0.16 s for the kill, then the page's first 0.5 s backoff), up to one period for the user's capture slot, then **1.075 s for the first result**. That last part is the server, not the failover: a rejoining user's keyframe 0 only primes its cached features (`gpu_loop`: `prime`, no result), so its first result is keyframe 1's, one period plus one update (75 ms) later.
+- **The proxy costs under 1 ms**: e2e p50 0.98 ms higher through it.
+- **The standby costs memory, not latency, until the failover**: 2812 against 5115 MiB before the fault, **2.25 GiB (1.8x)** with the ViT-S server, and worst e2e p95 before the fault 0.074 against 0.075 s.
+- **Getting redundant again costs latency for 11 s**: after the switch the supervisor starts the next standby, which loads its models on the same GPU; while it sets up (10.9 s) the active server's e2e p95 is 0.173 s (p50 0.074), and 0.074 s once it is ready. Cold runs have no such window (0.074 s).
+- Lost captures, 2-3 per user in both arms, are not comparable with G44's: here a server asks for each capture, so no capture is asked while no server is up; the count is the capture in flight at the fault plus the primed keyframe 0. The gap between results (above) is the measure of the outage.
+- `connections_closed` was 0 in every run: the killed server's sockets reset first and the proxy closed each client as its server side ended, before the failover ran.
+
+**Null.**
+`cold`: the same proxy, fault, users and server, with the recovery that needs no second server, interleaved with `standby` at every repeat; `direct` for the proxy.
+
+**Against the predictions registered in the runner header.**
+- P1 cold: every user's recovery 10-60 s; refuted if any is under 5 s: **holds** (12.188-13.113 s).
+- P2 standby: every user's recovery <= 3 s and <= 3 captures lost: **holds** (1.705-2.557 s; 2-3 lost).
+- P3 the standby's median recovery <= 1/5 of cold's: **holds** (1.987 against 12.591 / 5 = 2.518 s; 6.3x).
+- P4 the proxy: e2e p50 through it within 5 ms of direct: **holds** (+0.98 ms).
+- P5 the standby adds 2.0-5.0 GiB, and before the fault the two arms' worst e2e p95 are within 10 ms: **holds** (2.25 GiB; 0.074 against 0.075 s).
+
+**Cost.**
+About 14 min of GPU for step 0 and the 6 timed runs (09:55-10:09Z) plus 1 min for the first step 0 run; meow4, no charge.
+
+**What it overturns.**
+- Nothing measured before. With G44 it shows that the failover survives the move to the real server: the standby's 4.4x shorter outage in G44 (median) is 6.3x here, because the live server's restart is as slow (9.8 s) while the standby path adds only the page's reconnect.
+- The next second is the server's, not the failover's: 1.075 s of the standby's 2 s is priming keyframe 0, and up to one period is the wait for the user's capture slot. Kyle's snapshot (`restore()` of the cached features on `/user?resume=<token>`) would remove the priming, and asking a resumed user for a keyframe at once (as a migrated session already does) would remove the slot wait; together they would bring the standby to about 0.6 s. The runner's third arm (`ARMS="cold standby resume"`) measures it once the server has the hooks.
+- Not tested: a heartbeat timeout (here the container's exit is seen at once); a fault that leaves the process alive but stuck; a whole-GPU fault; the next standby set up with a lower priority or on another GPU (its 11 s of setup doubles the active server's p95); the Ada with the pinned image (planned, the second environment).
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
