@@ -1,14 +1,14 @@
-"""G44 (LOG.md; runner run_G44_s2tok-step0.sh): cameras for the viewer's eval mode, the same views rendered offline
+"""G44b (LOG.md; runner run_G44b_s2tok-step0.sh): cameras for the viewer's eval mode, the same views rendered offline
 with gsplat from the same SSU1 update, and the step's metrics. Runs in the recosplat image (torch, gsplat, PIL).
-  python g44.py clip <photo dir> <out.y4m>             the fake camera's video: the photos in name order at one frame
+  python g44b.py clip <photo dir> <out.y4m>             the fake camera's video: the photos in name order at one frame
                                                      per second, centre-cropped to 16:9 and 512x288 as live_client
                                                      sends them, YUV 4:2:0 (Chromium's --use-file-for-fake-video-capture)
-  python g44.py cameras <last.ssu> <cameras.json>    7 views of the scene: the viewer's home view (the first
+  python g44b.py cameras <last.ssu> <cameras.json>    7 views of the scene: the viewer's home view (the first
                                                      keyframe's camera facing the scene's centre) turned 20 and 40
                                                      degrees left and right and 15 degrees up and down about the centre
-  python g44.py render <last.ssu> <cameras.json> <dir>  gsplat (classic, grey 0.5 background as the viewer draws an
+  python g44b.py render <last.ssu> <cameras.json> <dir>  gsplat (classic, grey 0.5 background as the viewer draws an
                                                      SSU1 scene) at each camera, <dir>/<img_name>.png
-  python g44.py metrics <run>                        <run>/metrics.json
+  python g44b.py metrics <run>                        <run>/metrics.json
 """
 import json, math, sys
 from pathlib import Path

@@ -1,8 +1,8 @@
-// G44's browser side (run_G44_s2tok-step0.sh), over the DevTools protocol of a headless Chromium the runner started.
-//   node g44_browser.mjs live <devtools port> <page url> <seconds> <out dir>
+// G44b's browser side (run_G44b_s2tok-step0.sh), over the DevTools protocol of a headless Chromium the runner started.
+//   node g44b_browser.mjs live <devtools port> <page url> <seconds> <out dir>
 //     the user page with the fake camera: every 'ssu-shown' (keyframe, applyMs: parse and GPU upload of an update)
 //     to <out>/browser.json, and the last SSU1 update the page received to <out>/last.ssu
-//   node g44_browser.mjs eval <devtools port> <viewer url with eval=1> <out dir>
+//   node g44b_browser.mjs eval <devtools port> <viewer url with eval=1> <out dir>
 //     the viewer's eval mode: one PNG per camera of camera_url, to <out>/<img_name>.png
 import fs from 'node:fs';
 import path from 'node:path';

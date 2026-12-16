@@ -3,7 +3,8 @@
 Append-only.
 A later entry corrects an earlier one; entries are never edited.
 Entries carry the prefix `G` (GPU sharing: many users, one GPU) and a running integer that is never reused.
-Collision: G45 was taken on 2026-12-16 by a teammate's warm-standby entry (PR #44) and by the S2Tok capacity entry on another branch; the later one, begun after the teammate's first G45 commit, is G45b.
+Collisions: G44 and G45 were each taken twice, by a teammate's failover entries (PR #43, from 2026-12-15; PR #44) and by the S2Tok whole-scene entries on another branch (2026-12-16).
+The later ones, begun after the teammate's first commits, are G44b (step 0 in a browser) and G45b (capacity).
 The prefix `V` used in `docs/implementation_plan.md` belongs to the earlier streaming plan and is not available here.
 The index of refuted claims is at the foot of this file; new entries go above it.
 
@@ -2895,7 +2896,7 @@ Nothing: no claim in this log concerns CUT3R or TTT3R, and G38 produced no timed
 
 ---
 
-## G44 - One S2Tok user's whole scene reaches a headless browser at one update per second: the server takes 115 ms per update (p95 118 ms) and sends 1.5 MB (at most 1.8 MB), the browser parses and uploads it in 28 ms (p95 38 ms), and the viewer draws it within 58.4-58.7 dB of gsplat at all 7 views; every step 0 gate holds
+## G44b - One S2Tok user's whole scene reaches a headless browser at one update per second: the server takes 115 ms per update (p95 118 ms) and sends 1.5 MB (at most 1.8 MB), the browser parses and uploads it in 28 ms (p95 38 ms), and the viewer draws it within 58.4-58.7 dB of gsplat at all 7 views; every step 0 gate holds
 
 **Question.**
 Step 0 of the whole-scene integration (G43 chose S2Tok): before any multi-user number, does one user's whole scene reach a browser at one update per second within the registered budgets, and does the browser draw the scene the server sent?
@@ -2904,15 +2905,15 @@ Step 0 of the whole-scene integration (G43 chose S2Tok): before any multi-user n
 - Lane: exploratory, not the report's main table; registered as step 0 of the integration plan approved in plan mode on 2026-12-14, with the browser moved from a public tunnel to this machine by the plan approved on 2026-12-16.
 - Run 2026-12-16 10:30Z on this machine's RTX 6000 Ada, driver 595.112.07, commit 74f05d3 (clean).
 - Server: `bench/live.sh --model s2tok` (448x252 input, 4000 scene tokens, q8 static whole-scene updates, round-robin, period 1 s), a fresh process.
-- Browser: headless Chrome for Testing 153 on the same GPU (WebGPU over Vulkan) opening `user.html`; its camera a fake one playing the Mip-NeRF 360 garden photos (185, `images_4`, name order) at one frame per second, centre-cropped to 16:9 and 512x288 as `probes/live_client.py` sends them (`g44.py clip`); 120 s.
+- Browser: headless Chrome for Testing 153 on the same GPU (WebGPU over Vulkan) opening `user.html`; its camera a fake one playing the Mip-NeRF 360 garden photos (185, `images_4`, name order) at one frame per second, centre-cropped to 16:9 and 512x288 as `probes/live_client.py` sends them (`g44b.py clip`); 120 s.
 - Comparison: the last update the page received, drawn by the viewer's eval mode at 7 cameras about the scene's centre (its home view, turned 20 and 40 degrees left and right and 15 degrees up and down; 640x360, 50 degree vertical field of view), and by gsplat 1.5.3 (classic, grey 0.5 background as the viewer draws a static scene) from the same decoded update at the same cameras.
 - Contamination: no GPU process besides the server and this Chromium; CPUs 4.3% busy.
 - Deviation: the plan's second browser, a real phone over the tailnet, was not run (it needs the user); the plan's StreamSplat control is quoted from G20 and G28 instead of rerun, because StreamSplat is out of the demo since 2026-12-16.
 
 **Command.**
 ```
-bash experiments/whole-scene/run_G44_s2tok-step0.sh
-bash experiments/whole-scene/run_G44_s2tok-step0.sh metrics    # outputs/whole-scene/G44/metrics.json (g44.py metrics)
+bash experiments/whole-scene/run_G44b_s2tok-step0.sh
+bash experiments/whole-scene/run_G44b_s2tok-step0.sh metrics    # outputs/whole-scene/G44b/metrics.json (g44b.py metrics)
 ```
 
 **Results** (n = 119 updates, all shown; no drops).
@@ -2936,7 +2937,7 @@ bash experiments/whole-scene/run_G44_s2tok-step0.sh metrics    # outputs/whole-s
 
 **Overturns.** Nothing; it is the first measurement of S2Tok in a browser.
 
-**Files.** `experiments/whole-scene/run_G44_s2tok-step0.sh`, `experiments/whole-scene/g44.py`, `experiments/whole-scene/g44_browser.mjs`; raw outputs under `outputs/whole-scene/G44/` (untracked).
+**Files.** `experiments/whole-scene/run_G44b_s2tok-step0.sh`, `experiments/whole-scene/g44b.py`, `experiments/whole-scene/g44b_browser.mjs`; raw outputs under `outputs/whole-scene/G44b/` (untracked).
 
 ---
 
