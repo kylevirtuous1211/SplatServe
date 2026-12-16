@@ -3079,6 +3079,70 @@ G19's admission kept every admitted user within the SLO with StreamSplat, whose 
 
 ---
 
+## G47 - SplatVisor works with S2Tok and keeps each user's full scene: a session suspends in 90-237 ms and resumes with its 26.7 MB scene intact; the process hibernates in 4.1-4.7 s (10,824 MiB to 0) and wakes in 1.7-1.9 s, delaying a joining user's first result by 1.9 s; a session with a full scene migrates in 43-317 ms with no keyframe lost; but two servers on one GPU slow each other's updates to about 320 ms, and at 2 users each the destination's admission refused all 20 moves
+
+**Question.**
+What do SplatVisor's suspend and resume, hibernate and wake, and live migration cost with S2Tok, and does a user's scene survive them?
+G39 measured them with StreamSplat; S2Tok's per-user state is the whole scene memory (26.7 MB when full, about StreamSplat's 24.3 MiB of features), and its server process holds about 11 GiB of GPU memory, against StreamSplat's 2.3 GiB.
+
+**Setup.**
+- Lane: the report's main table, beside G39; registered in plan mode on 2026-12-16 (step 4 of the capacity plan), the pass criteria fixed in the runner's header before any run.
+- Runs 2026-12-16 12:01-12:27Z on this machine's RTX 6000 Ada, driver 595.112.07; parts A1 and A2 at commit 6606417, part B at 3825670 (both clean).
+- G39's driver (`experiments/visor/g39.py`) in the S2Tok live image, fresh S2Tok servers (`bench/live.sh --model s2tok`, admission on at 0.89) on 8780 and 8781, users walking G45b's step 2 scene (bonsai) to its end and back.
+- Every part waits 180 s, G45b's fill time for bonsai plus 15 s, so every user's scene memory is full before the first action.
+- A1: 4 users (min(8, C - 1), C = 5 from G45b); one session suspended and resumed 5 s later, 10 times.
+- A2: an idle server hibernated and woken 10 times with NVIDIA's cuda-checkpoint (NVIDIA/cuda-checkpoint at ffac063f, driver 595.112.07), then 20 single-user joins, alternately to an awake and a hibernated server.
+- B: two servers with one user each, then a third user moved between them 20 times (G39: 8 users each).
+- Scene check (`experiments/visor/g47.py`): a user's state before a suspend equals its state at its first update after the resume, and a migrated user's state on arrival equals its state at its last update on the source; both full (4000 tokens, 26,672,008 B).
+- Contamination: only the parts' own server processes on the GPU and the CPUs 2-3% busy, in every part.
+- Deviation: part B first ran 2 users on each server ((C - 1) / 2) and measured no migration (below); it was rerun with one user on each, after a fix to `g47.py`, which had counted no migration as no keyframe lost.
+
+**Pre-registered pass criteria.**
+No migration loses a keyframe, every scene is full and kept through every suspend and migration, and hibernation leaves no GPU memory in use.
+Times are reported beside G39's, without a threshold.
+
+**Command.**
+```
+bash experiments/visor/run_G47_s2tok-visor.sh            # after G45b
+bash experiments/visor/run_G47_s2tok-visor.sh metrics    # outputs/visor/G47/metrics.json
+```
+
+**Results.**
+
+| | S2Tok (G47) | StreamSplat (G39) |
+|---|---|---|
+| suspend reply | 90-237 ms, median 102 ms | at most 47 ms |
+| resume, next result | 0.24-1.16 s after the resume | within 0.93 s |
+| scene after resume | full and equal to before, 10 of 10 | (not measured) |
+| hibernate | 4,121-4,719 ms, median 4,227 ms | 1,008-1,120 ms |
+| wake | 1,689-1,872 ms, median 1,730 ms | 631-698 ms |
+| GPU memory while hibernated | 10,824 MiB to no process | 2,312 MiB to no process |
+| a joining user's first result, awake / hibernated (medians of 10) | 1.64 / 3.57 s (+1.93 s) | 1.60 / 2.46 s (+0.87 s) |
+| migration, command to state loaded | 43-317 ms, median 129 ms, 26,674,060 B each | 58-128 ms, 25,512,764 B |
+| keyframes lost in 20 migrations | 0; results 0.98-1.02 s apart around each | 0; 0.953-1.061 s apart |
+| scene after migration | full and equal to the source's, 20 of 20 | (not measured) |
+| other users' e2e p95, without / during migrations | 211 / 214 ms (2 users) | 95.9 / 98.7 ms (16 users) |
+
+- Every pass criterion holds: no keyframe lost, every scene full and kept through 10 suspends and 20 migrations, and nothing left on the GPU while hibernated.
+- The allocator's allocated memory fell by -4 to 25 MiB at 8 of the 10 suspends, and by 1,037 and 1,732 MiB at the two whose reply took 232-237 ms: the other users' updates move the allocator between the two readings, as in G39.
+
+**The first part B, 2 users on each server.**
+- With 5 users on two servers sharing the GPU, an update at a full scene took 311-327 ms (median per server), twice G45b's 157 ms on one server; with 3 users it took 172-184 ms.
+- The destination's admission charges the joining user that estimate, so (2 + 1) x 0.32 s exceeded 0.89 s and all 20 moves were refused ("the GPU is full"); the other users' p95 was 383 ms.
+- Its outputs are kept in `outputs/visor/G47/refused_b_2_per_server/`.
+
+**What it means.**
+- Suspend and migration carry S2Tok's whole scene without loss, in about G39's time, because the state moved is about the same size.
+- Hibernation copies the whole process, so it is about 4 times slower with S2Tok's 11 GiB than with StreamSplat's 2.3 GiB, and a user joining a hibernated server waits about 2 s longer.
+- Migrating between two servers on one GPU needs room under the destination's admission, and two processes sharing the GPU each run at about half speed.
+  The pair held 3 users here and refused moves at 5, where one server serves 5 (G45b); the pair's capacity was not measured.
+
+**Overturns.** Nothing; it is the first measurement of SplatVisor with S2Tok.
+
+**Files.** `experiments/visor/run_G47_s2tok-visor.sh`, `experiments/visor/g47.py`, `experiments/visor/g39.py`; raw outputs under `outputs/visor/G47/` (untracked).
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
