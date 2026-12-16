@@ -19,6 +19,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PERIOD = 1.0
+# G39's settings; G47 (S2Tok) sets them from the command line: fewer users, a scene walked to its end and back
+# (live_client --frames 0 --bounce), and the actions held back until the users' scene memories are full.
+FRAMES, BOUNCE, USERS_A1, USERS_B, SETTLE_A1, SETTLE_B = 48, False, 8, 8, 12, 15
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -63,13 +66,13 @@ class Control:
 def users(url, first, count, duration, results, frames, stagger=0.25):
     """live_client users first..first+count-1 (user i connects at i * stagger)."""
     import live_client
-    args = argparse.Namespace(url=url, duration=duration, stagger=stagger, close_code=1001)
+    args = argparse.Namespace(url=url, duration=duration, stagger=stagger, close_code=1001, offset=7, bounce=BOUNCE)
     return [live_client.user(index, args, frames, results) for index in range(first, first + count)]
 
 
 def frames_of(video):
     import live_client
-    return live_client.frames_of(video)
+    return live_client.frames_of(video, FRAMES)
 
 
 def protocol_problems(results):
@@ -98,11 +101,11 @@ def save(out, part, **data):
 async def part_a1(a):
     control = await Control(a.url).start()
     results, frames = {}, frames_of(a.video)
-    clients = asyncio.gather(*users(a.url, 0, 8, 95, results, frames))
-    await asyncio.sleep(12)
+    clients = asyncio.gather(*users(a.url, 0, USERS_A1, SETTLE_A1 + 83, results, frames))
+    await asyncio.sleep(SETTLE_A1)
     rows = []
     for i in range(10):
-        rank = i % 8
+        rank = i % USERS_A1
         before = await control.cmd(cmd="list")
         suspend = await control.cmd(cmd="suspend", rank=rank)
         after = await control.cmd(cmd="list")
@@ -146,17 +149,19 @@ async def part_b(a):
     servers = (a.url, a.peer)
     controls = [await Control(url).start() for url in servers]
     results, frames = {}, frames_of(a.video)
-    clients = (users(servers[0], 0, 8, 185, results, frames) + users(servers[1], 8, 8, 185, results, frames)
-               + users(servers[0], 16, 1, 185, results, frames))
+    mover = 2 * USERS_B
+    clients = (users(servers[0], 0, USERS_B, SETTLE_B + 170, results, frames)
+               + users(servers[1], USERS_B, USERS_B, SETTLE_B + 170, results, frames)
+               + users(servers[0], mover, 1, SETTLE_B + 170, results, frames))
     clients = asyncio.gather(*clients)
-    await asyncio.sleep(15)
+    await asyncio.sleep(SETTLE_B)
     baseline = [time.time(), None]
     await asyncio.sleep(60)
     baseline[1] = time.time()
     rng, rows = random.Random(39), []
     for _ in range(20):
         await asyncio.sleep(rng.uniform(2.5, 4.5))  # a random point of the period
-        record = results[16]
+        record = results[mover]
         here = record["migrations"][-1]["to"].rstrip("/") if record.get("migrations") else servers[0]
         side = servers.index(here)
         reply = await controls[side].cmd(cmd="migrate", rank=record["admitted"]["rank"], to=servers[1 - side])
@@ -166,7 +171,7 @@ async def part_b(a):
     await clients
     for control in controls:
         await control.close()
-    save(a.out, "b", rows=rows, baseline=baseline, results=results,
+    save(a.out, "b", rows=rows, baseline=baseline, results=results, mover=mover,
          events={url: c.events for url, c in zip(servers, controls)})
 
 
@@ -272,7 +277,8 @@ def metrics_a2(run):
 
 def metrics_b(run):
     part = json.loads((run / "part.json").read_text())
-    mover = part["results"]["16"]
+    key = str(part.get("mover", 16))
+    mover = part["results"][key]
     rows = []
     for row, m in zip(part["rows"], mover.get("migrations", [])):
         t = row["times"] or {}
@@ -280,7 +286,7 @@ def metrics_b(run):
                      "quiet_ms": (t["quiet"] - t["start"]) * 1000 if t else float("nan"),
                      "lost_keyframes": (m["first_keyframe"] - m["last_keyframe"] - 1) if "first_keyframe" in m else None,
                      "gap_s": m.get("first_recv", math.nan) - m["last_recv"], "bytes": row["bytes"]})
-    others = [r for i, rec in part["results"].items() if i != "16" for r in rec["results"]]
+    others = [r for i, rec in part["results"].items() if i != key for r in rec["results"]]
     first_sent, last_sent = part["rows"][0]["sent"], part["rows"][-1]["sent"]
     e2e = lambda a, b: [r["recv"] - r["release"] for r in others if a <= r["recv"] <= b]
     base, during = e2e(*part["baseline"]), e2e(first_sent - 5, last_sent + 5)
@@ -450,6 +456,7 @@ def metrics(root):
 
 
 def main():
+    global FRAMES, BOUNCE, USERS_A1, USERS_B, SETTLE_A1, SETTLE_B
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("part", choices=["a1", "a2", "b", "c", "check", "metrics"])
     parser.add_argument("--out", required=True)
@@ -458,7 +465,15 @@ def main():
     parser.add_argument("--arm", choices=["C0", "C1", "C2", "C2P", "C2E"])
     parser.add_argument("--progress", help="part c: the batch job's progress file")
     parser.add_argument("--video", default="third_party/data/kitti360/kitti360.mp4")
+    parser.add_argument("--frames", type=int, default=FRAMES, help="frames taken from the clip, 0 for all")
+    parser.add_argument("--bounce", action="store_true", help="walk back from the clip's last frame")
+    parser.add_argument("--users-a1", type=int, default=USERS_A1)
+    parser.add_argument("--users-b", type=int, default=USERS_B, help="users on each server in part b, besides the mover")
+    parser.add_argument("--settle-a1", type=float, default=SETTLE_A1, help="seconds before part a1's first suspend")
+    parser.add_argument("--settle-b", type=float, default=SETTLE_B, help="seconds before part b's baseline")
     a = parser.parse_args()
+    FRAMES, BOUNCE, USERS_A1, USERS_B = a.frames, a.bounce, a.users_a1, a.users_b
+    SETTLE_A1, SETTLE_B = a.settle_a1, a.settle_b
     if a.part == "check":
         check(a.out)
     elif a.part == "metrics":
