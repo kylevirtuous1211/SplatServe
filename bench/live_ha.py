@@ -122,7 +122,8 @@ class Supervisor:
         backend.died_at = now()
         backend.dead.set()
         self.log("backend_died", port=backend.port, name=backend.name, rc=backend.rc,
-                 role="active" if backend is self.active else "standby" if backend is self.standby else "retired")
+                 role="shutdown" if self.stopping else "active" if backend is self.active
+                 else "standby" if backend is self.standby else "retired")
         if self.stopping:
             return
         if backend is self.active:

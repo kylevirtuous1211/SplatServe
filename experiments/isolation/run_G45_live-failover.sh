@@ -129,6 +129,7 @@ def bug(message):
     sys.exit(f"{run}: {message}: a bug")
 
 events = [json.loads(line) for line in (run / "events.jsonl").read_text().splitlines()]
+events = events[:next((i for i, e in enumerate(events) if e["event"] == "stopping"), len(events))]  # the run, not the shutdown
 kinds = [e["event"] for e in events]
 if kinds.count("fault_injected") != 1 or sum(1 for e in events if e["event"] == "backend_died" and e["role"] == "active") != 1 \
         or kinds.count("switched") != 1:
