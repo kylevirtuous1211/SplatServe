@@ -1,6 +1,6 @@
 // The user's page (user.html, G28): one browser = one user of the server, as issue #20 defines.
 //
-//   1. Connect to ws://<server>/user. The server admits (event "admitted") or refuses (close 4001).
+//   1. Connect to ws://<server>/user. The server admits (event "admitted") or refuses (close 4001; 4002 bad weight).
 //   2. On "capture" take one frame from the camera (or a test pattern), crop the middle to
 //      512 x 288, and upload it as a JPEG binary frame.
 //   3. Each SSU1 binary frame is a reconstruction result: hand it to the viewer iframe
@@ -9,7 +9,7 @@
 //
 // URL parameters: server=ws://localhost:8765 (the fake server, ssu/fake-server.mjs, or the real one),
 // source=camera|pattern, connect=1 to connect on load, measure=<s> for G28's measurement (measure.ts),
-// weight=<n> for the live server's weighted sharing (#28).
+// weight=<n> for the live server's weighted sharing (#28, with --policy wfq --allow-weight).
 import { sparkline, HISTORY } from './sparkline';
 import type { SsuStats } from './ssu-apply';
 import { measureConfig, environment, clearStats, snapshotStats, banner, report, guardVisibility, INTERRUPTED_TEXT, viewerQuery } from './measure';
@@ -126,12 +126,12 @@ function setConn(text: string, cls: '' | 'live' | 'wait' | 'bad') {
     $('conn').className = `chip ${cls}`;
 }
 
-const CLOSE_TEXT: Record<number, string> = { 1000: '已結束', 1011: 'server 出錯', 4001: 'server 已滿，被拒絕', 1006: '連線中斷' };
+const CLOSE_TEXT: Record<number, string> = { 1000: '已結束', 1011: 'server 出錯', 4001: 'server 已滿，被拒絕', 4002: 'weight 無效，被拒絕', 1006: '連線中斷' };
 
 function connect() {
     if (ws) return;
     setConn('連線中', 'wait');
-    // weight=<n> is passed to the server (#28: with --policy wfq this user gets n shares of the GPU, G32)
+    // weight=<n> is passed to the server (#28: with --policy wfq --allow-weight this user gets n shares of the GPU, G32)
     const weight = params.get('weight');
     ws = new WebSocket(`${SERVER}/user${weight ? `?weight=${encodeURIComponent(weight)}` : ''}`);
     ws.binaryType = 'arraybuffer';
@@ -159,7 +159,8 @@ function connect() {
         setConn(CLOSE_TEXT[e.code] ?? `已關閉（${e.code}）`, e.code === 1000 ? '' : 'bad');
         ws = null;
         $('connect').textContent = '連線';
-        if (MEASURE && phase !== 'done') setTimeout(connect, 2000);   // the server may not be up yet
+        // the server may not be up yet; a refusal (4001 full, 4002 bad weight) would only repeat
+        if (MEASURE && phase !== 'done' && e.code !== 4001 && e.code !== 4002) setTimeout(connect, 2000);
     };
 }
 

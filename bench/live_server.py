@@ -12,8 +12,10 @@ this module puts the pieces those experiments kept behind one WebSocket port:
   G20      updates are sent as SSU1 q8 (docs/update-format.md); at most one unsent result per user, newer replaces older.
 
 Routes, on one port (default 127.0.0.1:8765), as issue #20 and its comments fix them:
-  ws /user               one browser per user: admitted / capture / config (JSON) and SSU1 (binary) down; JPEG
+  ws /user[?weight=w]    one browser per user: admitted / capture / config (JSON) and SSU1 (binary) down; JPEG
                          (binary, after a capture) and {"event": "shown", "keyframe": k} up. Rejected: close 4001.
+                         w counts only with --policy wfq --allow-weight, clamped to [0.1, 100]; not a finite
+                         number: close 4002.
   ws /control[?preview=1] dashboards: snapshot / admitted / rejected / config / left / update / shown / drop / error;
                          with preview=1 also every SSU1 result, the same bytes the user gets.
   GET anything else      the files under --static (the viewer's `npm run build` output), index.html for "/".
@@ -35,6 +37,17 @@ MAX_JPEG = 1 << 20
 
 def now():
     return time.time()
+
+
+def weight_of(query, allowed):
+    """The user's G32 weight from /user?weight=w: 1 unless allowed, else w clamped to [0.1, 100]; ValueError unless w
+    is a finite number (an inf weight never advances its user's pass, so it would take the whole GPU)."""
+    if not allowed or "weight" not in query:
+        return 1.0
+    weight = float(query["weight"][0])
+    if not math.isfinite(weight):
+        raise ValueError(f"weight {weight}")
+    return min(capacity.WEIGHT_MAX, max(capacity.WEIGHT_MIN, weight))
 
 
 class User:
@@ -156,7 +169,7 @@ class Server:
                     self.cond.wait()
                 ranks = sorted(self.jobs)
                 if self.stride:
-                    rank = self.stride.order(ranks)[0]
+                    rank = self.stride.order(ranks, lambda rank: self.jobs[rank][2])[0]
                 else:  # round-robin: the first rank after the last one served (G21)
                     rank = min(ranks, key=lambda r: (r - self.last_served - 1) % self.args.max_users)
                 user, keyframe, release, frame = self.jobs.pop(rank)
@@ -308,10 +321,12 @@ class Server:
             await socket.close(4001, "server full")
             return
         rank = next(r for r in range(args.max_users) if r not in self.users)
-        weight = 1.0
         query = urllib.parse.parse_qs(urllib.parse.urlparse(socket.path).query)
-        if self.stride and "weight" in query:  # a demo hook for G32's weights: /user?weight=4
-            weight = max(0.1, float(query["weight"][0]))
+        try:
+            weight = weight_of(query, self.stride is not None and args.allow_weight)
+        except ValueError:
+            await socket.close(4002, "bad weight")
+            return
         user = User(rank, socket, now(), args.period, args.quality, weight)
         if self.stride:  # a reused rank starts at the current pass, as a user back from idle does
             with self.cond:
@@ -407,11 +422,15 @@ def main():
     parser.add_argument("--depth-model", choices=["vitl", "vitb", "vits"], default="vits")
     parser.add_argument("--admission-margin", type=float, default=0.89, help="G16's share of the measured rate")
     parser.add_argument("--policy", choices=["rr", "wfq"], default="rr")
+    parser.add_argument("--allow-weight", action="store_true",
+                        help="with --policy wfq: take each user's weight from /user?weight=w; off, every user weighs 1")
     parser.add_argument("--max-users", type=int, default=64)
     parser.add_argument("--decoders", type=int, default=2, help="CPU threads decoding JPEGs")
     parser.add_argument("--video", default=str(capacity.VIDEO), help="frames for the warm-up")
     parser.add_argument("--log", help="append every /control event as one JSON line")
     args = parser.parse_args()
+    if args.allow_weight and args.policy != "wfq":
+        parser.error("--allow-weight needs --policy wfq")
     server = Server(args)
     asyncio.run(server.main())
 
