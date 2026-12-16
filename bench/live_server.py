@@ -423,7 +423,8 @@ class Server:
         if keyframe < user.fresh_from:
             return
         self.broadcast({"event": "update", "rank": user.rank, "keyframe": keyframe, "latency": end - release,
-                        "service": service, "batch": 1, "reserved": reserved}, binary=message)
+                        "service": service, "batch": 1, "reserved": reserved, "bytes": len(message),
+                        "state_bytes": user.state_bytes}, binary=message)
         if not user.active:
             return
         user.last_message = message
