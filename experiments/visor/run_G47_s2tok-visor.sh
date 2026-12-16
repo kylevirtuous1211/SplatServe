@@ -6,9 +6,11 @@
 #
 # Setup: G39's parts a1, a2 and b (experiments/visor/g39.py) in the s2tok-live image, fresh S2Tok servers
 # (bench/live.sh --model s2tok) on 8780 and 8781, users walking G45's step 2 scene to its end and back. G39's user
-# counts are scaled to G45's capacity C so the GPU is not overloaded: part a1 min(8, C - 1) users, part b
-# max(1, (C - 1) / 2) users on each server plus the one that moves. Each part waits until the users' scene memories
-# are full (G45's step 1 fill time for the scene, plus 15 s) before its first action.
+# counts are scaled to G45's capacity C so the GPU is not overloaded: part a1 min(8, C - 1) users, part b one user on
+# each server plus the one that moves. Part b first ran (C - 1) / 2 = 2 users on each server: the two servers slow
+# each other's updates to about 355 ms, so the destination's admission refused all 20 moves ("the GPU is full"); that
+# attempt is kept in <out>/refused_b_2_per_server. Each part waits until the users' scene memories are full (G45's step
+# 1 fill time for the scene, plus 15 s) before its first action.
 #   a1  one user suspended, resumed 5 s later, 10 times: reply time, GPU memory released, first result after resume
 #   a2  an idle server hibernated and woken 10 times, then 20 single-user joins alternately to an awake and a
 #       hibernated server: times, GPU memory while hibernated, the joining user's first result
@@ -40,7 +42,7 @@ if [ "${1:-}" = metrics ]; then exec python3 experiments/visor/g47.py metrics --
 read -r C SCENE FULL_AT < <(python3 -c 'import json, sys; m = json.load(open(sys.argv[1])); print(m["capacity"], m["scene"], m["step1"][m["scene"]]["full_at_update"])' "$G45/metrics.json")
 [ "$C" != None ] && [ "$FULL_AT" != None ] || { echo "G45 has no capacity or its scene never fills"; exit 1; }
 USERS_A1=$(( C - 1 < 8 ? C - 1 : 8 )); USERS_A1=$(( USERS_A1 < 1 ? 1 : USERS_A1 ))
-USERS_B=$(( (C - 1) / 2 < 1 ? 1 : (C - 1) / 2 ))
+USERS_B=1
 SETTLE=$(( FULL_AT + 15 ))
 echo "G47: scene $SCENE, capacity $C, a1 $USERS_A1 users, b $USERS_B per server + 1, settle $SETTLE s"
 
