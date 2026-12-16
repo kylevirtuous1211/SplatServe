@@ -128,10 +128,15 @@ def summarize(out, events_path):
                "users": {}}
     for index, record in sorted(users.items(), key=lambda kv: int(kv[0])):
         results, captures = record["results"], record["captures"]
+        admitted_at = [c["t"] for c in record["connects"]]
+
+        def connection(t):  # the user's connection a time belongs to: the last admission before it. Not the rank: a
+            return sum(1 for a in admitted_at if a <= t) - 1  # readmitted user may get its old rank and keyframe 0 again
         by_key = {}
-        for capture in captures:  # a capture's result: the next result with the same keyframe and rank
-            by_key.setdefault((capture["rank"], capture["keyframe"]), capture["t"])
-        e2e = [(r["recv"] - by_key[(r["rank"], r["keyframe"])], r["recv"]) for r in results if (r["rank"], r["keyframe"]) in by_key]
+        for capture in captures:  # a capture's result: the result with the same keyframe on the same connection
+            by_key.setdefault((connection(capture["t"]), capture["keyframe"]), capture["t"])
+        result_key = lambda r: (connection(r["recv"]), r["keyframe"])
+        e2e = [(r["recv"] - by_key[result_key(r)], r["recv"]) for r in results if result_key(r) in by_key]
         entry = {"connects": len(record["connects"]), "ranks": [c["rank"] for c in record["connects"]],
                  "resumed": [c["resumed"] for c in record["connects"]], "closes": [c["code"] for c in record["closes"]],
                  "captures": len(captures), "results": len(results), "errors": record["errors"]}
@@ -141,9 +146,15 @@ def summarize(out, events_path):
             entry["last_before_fault"] = before[-1]["recv"] - t_fault if before else None
             entry["recovery"] = after[0]["recv"] - t_fault if after else None  # None: no result after the fault
             entry["gap"] = after[0]["recv"] - before[-1]["recv"] if before and after else None
-            answered = {(r["rank"], r["keyframe"]) for r in results}
+            answered = {result_key(r) for r in results}
             entry["lost"] = sum(1 for c in captures if c["t"] < (after[0]["recv"] if after else float("inf"))
-                                and (c["rank"], c["keyframe"]) not in answered)
+                                and (connection(c["t"]), c["keyframe"]) not in answered)
+            if after:  # where the recovery went: the reconnect, the wait for the user's capture slot, the first result
+                readmit = next((a for a in admitted_at if a > t_fault), None)
+                first_capture = next((c["t"] for c in captures if readmit is not None and c["t"] > readmit), None)
+                entry["readmit"] = readmit - t_fault if readmit is not None else None
+                entry["first_capture"] = first_capture - readmit if first_capture is not None else None
+                entry["first_result"] = after[0]["recv"] - first_capture if first_capture is not None else None
             entry["e2e_before_p50"] = percentile([d for d, t in e2e if t < t_fault], 0.5)
             entry["e2e_before_p95"] = percentile([d for d, t in e2e if t < t_fault], 0.95)
             post = [d for d, t in e2e if switched and t >= switched["t"] + 3]  # from 3 s after the takeover
