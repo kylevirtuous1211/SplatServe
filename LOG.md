@@ -2894,6 +2894,51 @@ Nothing: no claim in this log concerns CUT3R or TTT3R, and G38 produced no timed
 
 ---
 
+## G44 - One S2Tok user's whole scene reaches a headless browser at one update per second: the server takes 115 ms per update (p95 118 ms) and sends 1.5 MB (at most 1.8 MB), the browser parses and uploads it in 28 ms (p95 38 ms), and the viewer draws it within 58.4-58.7 dB of gsplat at all 7 views; every step 0 gate holds
+
+**Question.**
+Step 0 of the whole-scene integration (G43 chose S2Tok): before any multi-user number, does one user's whole scene reach a browser at one update per second within the registered budgets, and does the browser draw the scene the server sent?
+
+**Setup.**
+- Lane: exploratory, not the report's main table; registered as step 0 of the integration plan approved in plan mode on 2026-12-14, with the browser moved from a public tunnel to this machine by the plan approved on 2026-12-16.
+- Run 2026-12-16 10:30Z on this machine's RTX 6000 Ada, driver 595.112.07, commit 74f05d3 (clean).
+- Server: `bench/live.sh --model s2tok` (448x252 input, 4000 scene tokens, q8 static whole-scene updates, round-robin, period 1 s), a fresh process.
+- Browser: headless Chrome for Testing 153 on the same GPU (WebGPU over Vulkan) opening `user.html`; its camera a fake one playing the Mip-NeRF 360 garden photos (185, `images_4`, name order) at one frame per second, centre-cropped to 16:9 and 512x288 as `probes/live_client.py` sends them (`g44.py clip`); 120 s.
+- Comparison: the last update the page received, drawn by the viewer's eval mode at 7 cameras about the scene's centre (its home view, turned 20 and 40 degrees left and right and 15 degrees up and down; 640x360, 50 degree vertical field of view), and by gsplat 1.5.3 (classic, grey 0.5 background as the viewer draws a static scene) from the same decoded update at the same cameras.
+- Contamination: no GPU process besides the server and this Chromium; CPUs 4.3% busy.
+- Deviation: the plan's second browser, a real phone over the tailnet, was not run (it needs the user); the plan's StreamSplat control is quoted from G20 and G28 instead of rerun, because StreamSplat is out of the demo since 2026-12-16.
+
+**Command.**
+```
+bash experiments/whole-scene/run_G44_s2tok-step0.sh
+bash experiments/whole-scene/run_G44_s2tok-step0.sh metrics    # outputs/whole-scene/G44/metrics.json (g44.py metrics)
+```
+
+**Results** (n = 119 updates, all shown; no drops).
+
+| | p50 | p95 | max | gate |
+|---|---|---|---|---|
+| server update (model and q8 encoding) | 115.0 ms | 117.6 ms | | p95 <= 300 ms: holds |
+| bytes per update | 1.52 MB | | 1.82 MB | <= 4 MB: holds |
+| browser apply (parse and GPU upload) | 28.0 ms | 38.0 ms | | p95 <= 300 ms: holds |
+| JPEG arrival to shown | 201 ms | 221 ms | | reported |
+| PSNR, viewer against gsplat, 7 views | | | | min >= 30 dB: holds (58.37-58.68 dB) |
+
+- The scene held 2,673 of its 4,000 tokens after 120 updates (state 17.8 MB), and the last update carried 54,369 Gaussians; the process reserved 10.7 GiB.
+- The viewer's pixels differ from gsplat's by at most 2/255 at six views and 5/255 at one; 9% of pixels differ at all.
+- StreamSplat's numbers for comparison, from other settings: q8 updates of 2.07 MB at a fixed 73,728 Gaussians (G20) and an apply of 9-10 ms in Chrome on Windows on an RTX 3060 (G28). They were not measured on this machine and this browser, so the ratio is not a matched comparison.
+
+**What it means.**
+- One S2Tok user fits every step 0 budget with room: the server uses 12% of each second, an update is under half the 4 MB budget, and the browser's work is an eighth of its budget.
+- The browser draws what the server sent: the WebGPU viewer and gsplat agree to within a few levels per pixel, so any quality loss a user sees comes from the model or the q8 encoding, not the viewer.
+- This is one user on one scene for 2 minutes; the multi-user numbers are G45 onward.
+
+**Overturns.** Nothing; it is the first measurement of S2Tok in a browser.
+
+**Files.** `experiments/whole-scene/run_G44_s2tok-step0.sh`, `experiments/whole-scene/g44.py`, `experiments/whole-scene/g44_browser.mjs`; raw outputs under `outputs/whole-scene/G44/` (untracked).
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
