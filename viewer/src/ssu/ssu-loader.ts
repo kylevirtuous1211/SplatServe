@@ -4,18 +4,32 @@
 // URL parameters (all optional):
 //   ssu_t=1          time to draw, 0 = older keyframe, 1 = newer keyframe (StreamSplat's keyframe PSNR is at 0 and 1)
 //   ssu_only=all     all | older | newer: draw both keyframes' Gaussians or one half
-//   ssu_depth=0.01   depth squash; 1 keeps StreamSplat's depths for a 2.5D look when you move the camera
+//   ssu_view=3d      3d: real depths, a narrow camera that turns around the scene (ssu.ts, FOV_3D);
+//                    flat: G28's thin slab, the default in measurement mode (measure=...), which G28
+//                    and G33 measured
+//   ssu_depth        units of depth per unit of d: 0.55 in 3d, 0.01 in flat
 import type { PLYObject } from '../ply-loader';
 import { log } from '../utils/simple-console';
 import { PadTo4Bytes } from '../utils/util';
-import { parseSsu, evaluateAt, GS_STRIDE, SH_STRIDE, DEPTH_SQUASH, type EvaluateOptions } from './ssu';
+import { parseSsu, evaluateAt, GS_STRIDE, SH_STRIDE, DEPTH_SQUASH, DEPTH_3D, DIST_3D, PIVOT_D, type EvaluateOptions } from './ssu';
 import { firstExternalUpdate } from './ssu-external';
 
+export type SsuView = '3d' | 'flat';
+
+export function ssuViewFromUrl(params: URLSearchParams): SsuView {
+    const v = params.get('ssu_view');
+    if (v === 'flat' || v === '3d') return v;
+    return params.has('measure') ? 'flat' : '3d';
+}
+
 export function ssuOptionsFromUrl(params: URLSearchParams): { t: number } & EvaluateOptions {
+    const view = ssuViewFromUrl(params);
+    const depth = parseFloat(params.get('ssu_depth') ?? String(view === '3d' ? DEPTH_3D : DEPTH_SQUASH));
     return {
         t: parseFloat(params.get('ssu_t') ?? '1'),
         only: (params.get('ssu_only') ?? 'all') as EvaluateOptions['only'],
-        depthSquash: parseFloat(params.get('ssu_depth') ?? String(DEPTH_SQUASH)),
+        depthSquash: depth,
+        zBase: view === '3d' ? DIST_3D - depth * PIVOT_D : undefined,
     };
 }
 

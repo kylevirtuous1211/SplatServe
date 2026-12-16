@@ -95,9 +95,12 @@ node ssu/fake-server.mjs --capacity 4 --sim-users 3     # ws://localhost:8765, t
 
 | Page | What it is |
 |---|---|
-| `http://localhost:5173/user.html` | One user (#20 `/user`): camera or test pattern, upload a JPEG on each `capture`, draw the results, send `shown` |
+| `http://localhost:5173/user.html` | One user (#20 `/user`): camera, a video file or the server's sample clip, upload a JPEG on each `capture`, draw the results, send `shown` |
 | `http://localhost:5173/monitor.html` | The monitor (#20 `/control?preview=1`): users, refusals, GPU memory, load, per-user end-to-end p50/p95, and up to four users' pictures |
 
+- The pages show each update in 3D: the Gaussians at their real depths, seen through a narrow camera that turns around the scene (drag to turn, right-drag or Shift-drag to move, wheel to zoom, double-click to go back to StreamSplat's front view; buttons for front, side and top). `ssu_view=flat` gives G28's thin slab at 512 x 288, which measurement mode (`measure=...`, G28 and G33) keeps as its default; `controls=fly` gives WebSplatter's own camera.
+- On a phone the page uses the back camera; hold the phone sideways, since each capture is a centred 16:9 crop. A phone needs an https address (browsers give the camera only to https or localhost pages), e.g. a tunnel to the server, and `user.html?server=wss://<that host>`.
+- Without a camera, the user page offers a video file from the computer or the sample clip (`source=sample`): the live server serves its `--video`, the real KITTI-360 clip the measurements use, at `/sample.mp4`. A file the browser cannot play is reported, and the page falls back to the sample clip. `source=pattern` keeps G28's and G33's flat test picture (gradient, moving disc, clock) unchanged, so their runners upload the same content as before.
 - The fake server answers every keyframe with one of G20's q8 recordings, read from `outputs/streaming/G20/record/q8/user<r>/<keyframe>.ssu` (G20's step 2 writes them; `--rec` points elsewhere). Its service time and GPU memory are made up at G16's scale.
 - `node ssu/check-fake-server.mjs` checks the protocol; `ssu/check-ssu.ts` checks the conversion (see its header).
 - Add `ssu_gpu=1` to a page's URL to evaluate the Gaussians on the GPU (G33: 0.5 ms of CPU per update instead of 8-9 ms), and `ssu_interp=replay` to replay the motion between the two keyframes of each update over one period. The CPU path (G28) stays the default.

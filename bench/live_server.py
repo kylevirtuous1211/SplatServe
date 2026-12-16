@@ -18,6 +18,7 @@ Routes, on one port (default 127.0.0.1:8765), as issue #20 and its comments fix 
                          number: close 4002.
   ws /control[?preview=1] dashboards: snapshot / admitted / rejected / config / left / update / shown / drop / error;
                          with preview=1 also every SSU1 result, the same bytes the user gets.
+  GET /sample.mp4        the --video clip (KITTI-360 by default), the user page's 範例影片.
   GET anything else      the files under --static (the viewer's `npm run build` output), index.html for "/".
 The WebSocket routes accept any Origin (the pages may come from another port), and close codes 1000 and 1001 are
 both a normal leave.
@@ -386,6 +387,9 @@ class Server:
         route = urllib.parse.urlparse(path).path
         if route in ("/user", "/control"):
             return None
+        if route == "/sample.mp4" and Path(self.args.video).is_file():  # the user page's 範例影片: the warm-up clip
+            return http.HTTPStatus.OK, [("Content-Type", "video/mp4"), ("Cache-Control", "max-age=3600"),
+                                        ("Cross-Origin-Resource-Policy", "same-origin")], Path(self.args.video).read_bytes()
         root = Path(self.args.static).resolve() if self.args.static else None
         if root is None:
             return http.HTTPStatus.NOT_FOUND, [("Content-Type", "text/plain")], b"SplatServe: WebSocket routes /user and /control\n"

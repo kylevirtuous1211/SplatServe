@@ -287,3 +287,10 @@ canvas {
     min-width: 120px;
   }
 }
+
+/* SplatServe: point the root page to the live pages; hidden when the page shows a model (iframes). */
+.splatserve-links { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 20; max-width: 90vw;
+  padding: 6px 12px; font: 13px/1.4 system-ui, sans-serif; color: #111; background: #ffe9a8; border: 1px solid #d9b44a;
+  border-top: none; border-radius: 0 0 6px 6px; }
+.splatserve-links a { color: #0b4fa8; font-weight: 600; }
+body.viewer-mode .splatserve-links { display: none; }

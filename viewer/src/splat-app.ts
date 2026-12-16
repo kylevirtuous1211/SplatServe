@@ -6,7 +6,9 @@ import { mat4, vec3 } from 'wgpu-matrix';
 import { loadFromFile, loadFromURL, PLYObject, PrecisionMode } from './ply-loader.ts';
 import { loadGltfFromFile, loadGltfFromURL } from './gltf-loader.ts';
 import { loadSsuFromURL } from './ssu/ssu-loader.ts';
-import { STREAMSPLAT_IMAGE } from './ssu/ssu.ts';
+import { STREAMSPLAT_IMAGE, DIST, DEPTH_SQUASH, FOV_3D, DIST_3D, PIVOT_D } from './ssu/ssu.ts';
+import { ssuViewFromUrl } from './ssu/ssu-loader.ts';
+import { OrbitControl, addOrbitBar } from './ssu/orbit-control.ts';
 import { startSsuPlayer } from './ssu/ssu-player.ts';
 import { startSsuExternal } from './ssu/ssu-external.ts';
 import { isDebugInteractionEnabled, setupDebugInteractions } from './debug-interactions.ts';
@@ -537,8 +539,13 @@ export default async function init(
 
     // G28: an SSU1 update is drawn at StreamSplat's own 512 x 288 and the browser scales the canvas
     // to the window, so the picture matches what the server's model outputs (it has no finer detail)
-    // and each view costs the GPU a fraction of a full-window render. ssu_res=full draws at window size.
-    const ssuNative = !!model_url?.toLowerCase().endsWith('.ssu') && paramsa.get('ssu_res') !== 'full';
+    // and each view costs the GPU a fraction of a full-window render. That stays the default of the
+    // flat view (measurement mode); the 3D view, which the camera turns and zooms, draws at window
+    // size. ssu_res=native or ssu_res=full chooses either way.
+    const isSsu = !!model_url?.toLowerCase().endsWith('.ssu');
+    const ssuView = ssuViewFromUrl(paramsa);
+    const ssuRes = paramsa.get('ssu_res');
+    const ssuNative = isSsu && (ssuRes === 'native' || (ssuRes === null && ssuView === 'flat'));
     const observer = new ResizeObserver(() => {
         if (evalMode) return; // Don't override canvas size in eval mode
         if (ssuNative) {
@@ -565,7 +572,8 @@ export default async function init(
     });
     let doRotate = !evalMode && animationParam === '1';
 
-    control.enabled = !doRotate;
+    const useOrbit = isSsu && !evalMode && paramsa.get('controls') !== 'fly';
+    control.enabled = !doRotate && !useOrbit;
 
     const cameras = await load_camera_presets(camera_url);
 
@@ -581,6 +589,17 @@ export default async function init(
     // const model_url = `${url_base}/bonsai_30000.ply`;
     resetCamera = () => applyCameraPreset(cameras[0]);
     applyCameraPreset(cameras[0]);
+
+    // SSU1 updates: turn around the scene instead of flying (ssu/orbit-control.ts); controls=fly keeps
+    // WebSplatter's own controls. The home view is StreamSplat's fixed camera (cameras[0] above).
+    let orbit: OrbitControl | undefined;
+    if (useOrbit) {
+        const depth = parseFloat(paramsa.get('ssu_depth') ?? String(DEPTH_SQUASH));
+        const pivotZ = ssuView === '3d' ? DIST_3D : DIST + depth * PIVOT_D;
+        orbit = new OrbitControl(camera, canvas, vec3.create(0, 0, pivotZ), pivotZ, ssuView === '3d' ? FOV_3D : 45 / 180 * Math.PI);
+        resetCamera = () => orbit!.reset();
+        if (paramsa.get('ssu_ui') !== '0') addOrbitBar(orbit);
+    }
     if (debugModeEnabled) {
         setupDebugInteractions({
             canvas,
@@ -611,7 +630,7 @@ export default async function init(
 
     pane.addInput(params, 'animate', { label: 'Animate' }).on('change', (e) => {
         doRotate = e.value;
-        control.enabled = !e.value;
+        control.enabled = !e.value && !useOrbit;
     });
 
     setupUi(
@@ -805,7 +824,8 @@ export default async function init(
         // At a larger canvas the Gaussians and their gaps grow by the scale but the 0.3 does not, so
         // the grid of Gaussians shows through. Scale the low-pass with the canvas, as if the picture
         // were drawn at 288 px and enlarged. An explicit kernel_size in the URL turns this off.
-        const ssuKernel = !!model_url?.toLowerCase().endsWith('.ssu') && kernelSizeParam === null;
+        // Zooming in enlarges the picture as well, so the 3D view's zoom scales it too.
+        const ssuKernel = isSsu && kernelSizeParam === null;
         let ssuKernelHeight = -1;
 
         async function frame() {
@@ -813,9 +833,10 @@ export default async function init(
             const dt = (now - last_time)/1000;
             last_time = now;
 
-            if (ssuKernel && canvas.height !== ssuKernelHeight && 'render_settings_buffer' in renderer) {
-                ssuKernelHeight = canvas.height;
-                params.kernel_size = 0.3 * (canvas.height / STREAMSPLAT_IMAGE.height) ** 2;
+            const kernelHeight = canvas.height * (orbit?.zoom ?? 1);
+            if (ssuKernel && kernelHeight !== ssuKernelHeight && 'render_settings_buffer' in renderer) {
+                ssuKernelHeight = kernelHeight;
+                params.kernel_size = 0.3 * (kernelHeight / STREAMSPLAT_IMAGE.height) ** 2;
                 setKernelSize(params.kernel_size, device, (renderer as GaussianRenderers).render_settings_buffer);
             }
 

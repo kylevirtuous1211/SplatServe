@@ -125,6 +125,18 @@ export const STREAMSPLAT_IMAGE = { width: 512, height: 288 };
 export const ASPECT = STREAMSPLAT_IMAGE.width / STREAMSPLAT_IMAGE.height;
 export const DIST = 1 / Math.tan((45 / 180) * Math.PI / 2);   // 2.414: z = +-1 at the top and bottom edges
 export const DEPTH_SQUASH = 0.01;
+
+// The 3D view (ssu_view=3d, the default outside measurement mode). The flat slab above matches
+// StreamSplat's picture but is a thin card once the camera turns. The 3D view keeps the real depths,
+// scaled to DEPTH_3D units per unit of d (z spans 2 units top to bottom), and looks at them through
+// a narrow 5 degree camera from far away, so it is nearly orthographic like StreamSplat's own camera:
+// from the front the picture matches within 1-3% in size over the depths an update holds
+// (d = 0.2-1.9 in G20's recordings). The camera turns around PIVOT_D, about their median depth.
+//   Z = DIST_3D + DEPTH_3D * (d - PIVOT_D)
+export const FOV_3D = 5 / 180 * Math.PI;
+export const DIST_3D = 1 / Math.tan(FOV_3D / 2);   // 22.9: z = +-1 at the top and bottom edges
+export const DEPTH_3D = 0.55;
+export const PIVOT_D = 0.6;
 export const SH_C0 = 0.28209479177387814;
 export const GS_STRIDE = 10;   // WebSplatter: x, y, z, opacity, cov xx, xy, xz, yy, yz, zz
 export const SH_STRIDE = 3;    // SH degree 0: the DC term per colour channel
@@ -135,6 +147,7 @@ function sigmoid(v: number): number {
 
 export interface EvaluateOptions {
     depthSquash?: number;   // default DEPTH_SQUASH; 1 keeps the real depths (a 2.5D view)
+    zBase?: number;         // Z of d = 0; default DIST (the flat slab)
     only?: 'all' | 'older' | 'newer';   // draw both keyframes' Gaussians, or one half
 }
 
@@ -153,6 +166,7 @@ export function evaluateAt(update: SsuUpdate, t: number, opts: EvaluateOptions =
     const half = n / 2;
     const [anchorOld, anchorNew] = update.header.anchors;
     const squash = opts.depthSquash ?? DEPTH_SQUASH;
+    const zBase = opts.zBase ?? DIST;
     const only = opts.only ?? 'all';
     const { xyz, rot, scale, opacity, rgb } = update.fields;
 
@@ -182,7 +196,7 @@ export function evaluateAt(update: SsuUpdate, t: number, opts: EvaluateOptions =
 
         gaussian[g + 0] = ASPECT * x;
         gaussian[g + 1] = -z;
-        gaussian[g + 2] = DIST + squash * (valid ? d : 0);
+        gaussian[g + 2] = zBase + squash * (valid ? d : 0);
         gaussian[g + 3] = alpha;
 
         // Rotation: static + dt * dynamic, (w, x, y, z), NOT normalised (StreamSplat's

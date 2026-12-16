@@ -56,6 +56,7 @@ main { display: grid; grid-template-columns: minmax(0, 1fr) 372px; gap: 16px; pa
   content: "載入中…"; position: absolute; inset: 0; display: grid; place-items: center;
   color: var(--ink-3); font-size: 13px;
 }
+.view[data-msg]::before { content: attr(data-msg); color: var(--critical); padding: 16px; text-align: center; }
 /* Hidden until the viewer has drawn its first update, so its white page never flashes. */
 .view iframe { position: relative; width: 100%; height: 100%; border: 0; display: block;
                opacity: 0; transition: opacity 0.4s ease; }
@@ -144,3 +145,4 @@ svg.spark { width: 100%; height: 26px; display: block; overflow: visible; cursor
 .chip.wait .dot { background: var(--warning); }
 .media { position: relative; aspect-ratio: 16 / 9; background: #0f1216; border-radius: 6px; overflow: hidden; }
 .media video, .media canvas { width: 100%; height: 100%; object-fit: cover; display: block; }
+.media [hidden] { display: none; }

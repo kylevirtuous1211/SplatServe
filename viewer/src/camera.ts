@@ -139,6 +139,12 @@ export class Camera {
   }
   
   readonly uniform_buffer: GPUBuffer;
+
+  // The SSU 3D view uses a narrow field of view (ssu.ts, FOV_3D) and zooms by narrowing it further.
+  set_fov_y(fovY: number): void {
+    this.fovY = fovY;
+    this.on_update_canvas();
+  }
   
   position = vec3.create();
   rotation = mat4.create();

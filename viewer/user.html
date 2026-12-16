@@ -42,8 +42,10 @@
           <div class="controls">
             <div class="seg" role="group" aria-label="輸入來源">
               <button id="src-camera" class="on">相機</button>
-              <button id="src-pattern">測試圖</button>
+              <button id="src-file" title="沒有相機時，用這台電腦裡的一段影片當輸入">影片檔</button>
+              <button id="src-sample" title="KITTI-360 的真實街景影片（我們量測用的同一段），由 server 提供">範例影片</button>
             </div>
+            <input type="file" id="file-input" accept="video/*" hidden />
             <span class="spacer" style="flex:1"></span>
             <button class="btn primary" id="connect">連線</button>
           </div>
