@@ -5,8 +5,10 @@ samples (<run>/samples.txt: time | GPU compute PIDs | power W | GPU utilisation 
 nvidia-smi's utilisation read 0% through most S2Tok runs while the power rose (and 100% under a saturating matrix
 multiply), so the GPU's busy share is loop_busy instead: the server's update times over the run's span, the share of
 time its one GPU loop was updating someone.
-  python bench/live_metrics.py contamination <run>   writes <run>/contamination.txt, exit 2 if another process used
-                                                     the GPU or the CPUs were more than 25% busy over the run (G34)
+  python bench/live_metrics.py contamination <run> [<expected PIDs file>]
+                                                     writes <run>/contamination.txt, exit 2 if another process used
+                                                     the GPU (beyond the one server, or beyond the listed PIDs) or the
+                                                     CPUs were more than 25% busy over the run (G34)
   python bench/live_metrics.py numbers <run>         the run's numbers as JSON, with each user's updates
 A user meets the SLO (G34) when it got a result for every keyframe it uploaded except the first (it only starts the
 user's memory, no result) and the last (in flight when the user leaves), and the p95 of its e2e (JPEG arrival to
@@ -46,12 +48,14 @@ def cpu_busy(rows):
     return 100 * (1 - (d[3] + d[4]) / max(1, sum(d)))
 
 
-def contamination(run):
+def contamination(run, expected=None):
     rows = samples(run)
     pids = {pid for row in rows for pid in row[1].split()}
     busy = cpu_busy(rows)
-    Path(run, "contamination.txt").write_text(f"gpu_pids {len(pids)} cpu_busy {busy:.1f}\n")
-    return len(pids) > 1 or busy > 25
+    foreign = sorted(pids - set(Path(expected).read_text().split())) if expected else None
+    Path(run, "contamination.txt").write_text(f"gpu_pids {len(pids)} cpu_busy {busy:.1f}"
+                                              + (f" foreign {foreign}" if expected else "") + "\n")
+    return (bool(foreign) if expected else len(pids) > 1) or busy > 25
 
 
 def numbers(run, series=False):
@@ -107,7 +111,7 @@ def numbers(run, series=False):
 
 
 if __name__ == "__main__":
-    command, run = sys.argv[1:3]
+    command, run, *rest = sys.argv[1:]
     if command == "contamination":
-        sys.exit(2 if contamination(run) else 0)
+        sys.exit(2 if contamination(run, *rest) else 0)
     print(json.dumps(numbers(run, series=True), indent=1))
