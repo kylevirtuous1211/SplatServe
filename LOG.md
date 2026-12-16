@@ -2306,6 +2306,128 @@ Nothing. It extends G28: the CPU part G28 measured is now optional.
 
 ---
 
+## G35 - G32's premium users kept a short tail by winning pass ties on rank, not by their weights: simulated, their worst p95 is 0.219 s only with ties by rank at ranks 0-5, and 0.807-0.824 s otherwise; G27's and G29's `elastic` arms without phase served and timed releases from before the configuration change, 1.0-3.4% of their updates in a replay, and no G27 or G29 run checked the releases still waiting at a leave
+
+**Question.**
+A review of the fixes on `fix/review-findings` found faults in the code that G27, G29 and G32 measured with.
+Which of their claims do the faults touch?
+For G32's premium tier, which a CPU simulation can replay, how short is the premium users' tail once equal passes no longer go to the lower rank?
+For G27 and G29, replayed on a virtual clock as G29's predictions were, how many updates did the back-filled releases make, and is any release left waiting at a leave in the arms whose latencies stand?
+
+**Setup.**
+- Lane: a correction from CPU probes in the StreamSplat image, at this entry's commit; no GPU run and no registration.
+- The faults, each fixed on this branch:
+  - `Stride` (G32, at fa7e306) ordered equal passes by the lower rank, so G32's 6 premium users, ranks 0-5, won every tie with a best-effort user.
+    Since 03599ca the older release wins a tie.
+  - `serve_elastic` without `--phase` (G27 at 78238a1, G29 at 42c7dec): a user whose configuration changed took its next release from its last one with the new period even when that fell before the change, and a user not yet served kept its schedule from its join.
+    Such releases were served and timed from before the decision that created them.
+    Since 23dac71 and 94dcda5 no release after a decision falls before it, the join's own release at the admission excepted.
+  - With and without `--phase`, a release already due at a configuration change and not yet served was replaced without a log line, and a release still waiting at a leave was never logged.
+    Since 83b5683 and 136a295 each is logged as a drop (`at_change`, `at_leave`) and counted per user in the summary (`dropped_at_change`, `dropped_at_leave`); `meets_slo` is unchanged.
+    Since 8e6ad33 a release within 1 ms of its user's leave counts as at the leave, because a release summed onto the leave in epoch seconds can land just short of it.
+  - With and without `--phase`, a leave and a join at the same instant each applied their own plan, so a configuration changed and changed back at that instant was logged as two reconfigurations, and with `--phase` the user was placed again.
+    In G27's scenarios and G29's `aligned` one, user r leaves as user r + 10 (light) or r + 25 (saturated) joins.
+    Since 6b9dd23 only the last plan of one check is applied.
+- Simulation (`probes/stride_check.py`, `tiers`): G32's `tiers` scenario on a batch-1 server with a fixed service of 1/15.7 s.
+  18 users at 1 Hz with phases staggered by rank / 18 s, 60 s, nothing dropped; the 6 users at weight 4 are ranks 0-5 (as G32 ran) or 12-17, the other 12 at weight 1.
+  Equal passes go to the older release (the rule now) or to the lower rank (`Stride.order(released, lambda rank: rank)`, the (pass, rank) order before 03599ca).
+  Metric: the worst per-user p95 latency of the weight-4 users, from release to the end of service, nearest rank, as G32's premium worst p95.
+- `probes/elastic_check.py` at this commit, and the same probe run against 5adf04e's `bench/` (develop before these fixes).
+  Its `no_backfill` asserts that every release served or dropped after a configuration decision is at or after it, the join's own release at the admission excepted.
+  Its backlog runs (updates 8x slower than the cells say, with and without upgrades) replay every release from the logged join and configurations and assert each was served or dropped once.
+  It replays the allocator with the joins and leaves of one instant as one plan, and asserts that 12 users at gap 8 for 3 s, 9 periods each, get 9 updates and no drop.
+- Replay (`probes/elastic_replay.py`): `serve_elastic` on a virtual clock with a fixed 44 ms update, as G29's predictions were made; ViT-S's cells at 40.2 ms with `elastic_check.py`'s qualities, and G27's 48 users and floors.
+  G27's light scenario with `floor` and `elastic`, and its saturated one with G29's four arms, joins aligned or with U(0, 2 s) jitter (seed 0).
+  Run at this commit (the rule now) and on 5adf04e's `bench/` (the old rule, as G27 and G29 measured it).
+  Metrics: updates, reconfigurations, releases dropped at a leave, and the worst per-user p95 latency (nearest rank).
+
+**Command.**
+```
+SS=$(readlink -f third_party/StreamSplat)
+check() {  # check <tree> <probe>: a CPU probe in the StreamSplat image, no GPU
+  docker run --rm --runtime runc --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -e PYTHONPATH="$SS" -w "$1" \
+    -v "$1:$1:ro" -v "$SS:$SS:ro" streamsplat:5d686e9 python "probes/$2"
+}
+check "$PWD" stride_check.py    # the four "worst p95 latency" lines, then STRIDE_OK
+check "$PWD" elastic_check.py   # ELASTIC_OK
+check "$PWD" elastic_replay.py  # the rule now: one line per scenario and arm
+OLD=$(mktemp -d); git archive 5adf04e bench | tar -x -C "$OLD"; mkdir "$OLD/probes"; cp probes/elastic_check.py probes/elastic_replay.py "$OLD/probes/"
+check "$OLD" elastic_check.py   # 5adf04e's server: AssertionError in no_backfill, exit 1
+check "$OLD" elastic_replay.py  # the old rule
+# G32's, G27's and G29's numbers quoted below, only where their runs' outputs/ are, the host that ran them:
+bash experiments/isolation/run_G32_weights.sh metrics
+bash experiments/capacity/run_G27_elastic-quality.sh metrics
+bash experiments/capacity/run_G29_phase.sh metrics
+```
+
+**Result.**
+Both probes pass at this commit (STRIDE_OK, ELASTIC_OK).
+
+| Equal passes go to | weight 4 at ranks 0-5 | weight 4 at ranks 12-17 |
+|---|---|---|
+| the lower rank (before 03599ca) | **0.219** | 0.807 |
+| the older release (now) | 0.824 | 0.807 |
+
+Worst p95 latency of the 6 weight-4 users in seconds, simulated.
+
+- Only the old rule with the premium users at ranks 0-5, G32's layout, gives them a short tail: 0.219 s, between the worst p95 G32 measured in its two runs (0.21 and 0.24 s).
+- Under the same old rule at ranks 12-17, or under the rule now at either place, they reach 0.807-0.824 s, under the 1 s SLO by less than 0.2 s with no variance in service time.
+- The two rules differ only in how equal passes are ordered, so the gap between 0.219 and 0.824 s is that rule alone; which ties decide it is not measured here.
+- The tip's `elastic_check.py` against 5adf04e's server fails in `no_backfill`: an update served after a configuration change has its release before the change.
+  At this commit it passes, with drops logged at changes and at leaves in its backlog runs.
+
+| scenario | arm | old rule | rule now | measured (G27, G29) |
+|---|---|---|---|---|
+| light | `elastic` | 3,558 | 3,464 | 3,556-3,558 |
+| aligned | `elastic` | 2,936 | 2,835 | 2,935-2,937 |
+| aligned | `elastic-phase` | 2,902 | 2,902 | 2,902 |
+| jitter | `floor-phase` | 2,198 | 2,198 (1) | 2,200 |
+| jitter | `elastic` | 2,910 | 2,880 (4) | 2,915-2,917 |
+| jitter | `elastic-phase` | 2,892 | 2,892 (2) | 2,891 |
+
+Updates in the replay of G27 and G29, and in brackets the releases dropped at a leave under the rule now; the other four arms serve the same updates under both rules and drop none.
+
+- The old rule reproduces what G27 and G29 measured: the same admissions (48 / 0, 39 / 9, 38 / 10), G27's reconfigurations exactly (133 light, 148 saturated), and every arm's updates within 0.3%.
+  Its worst p95 is within 0.03 s of the measured one in the `floor` and phase arms, and 0.05-0.15 s under it in the unphased `elastic` arms.
+- Under the rule now the unphased `elastic` arms serve 1.0-3.4% fewer updates (light 3,464 against 3,558, aligned 2,835 against 2,936, jitter 2,880 against 2,910): the back-filled releases.
+  The phase arms' counts do not move, so under the rule now phase serves 0.4-2.4% more updates than no phase (aligned 2,902 against 2,835, jitter 2,892 against 2,880).
+- Reconfigurations under the rule now are 57 light and 86 saturated, against 133 and 148: the rest were changes undone at the same instant.
+  With jitter no leave meets a join, and both rules give 145.
+- Under the rule now 1, 2 and 4 releases are still waiting at a leave in jitter `floor-phase`, `elastic-phase` and `elastic`, and none in the other seven arms; the old rule discarded them without a line.
+- Under the rule now the unphased `elastic` worst p95 falls from 0.864 to 0.792 s aligned and from 0.986 to 0.343 s with jitter; the aligned `elastic-phase` moves from 0.146 to 0.165 s.
+
+**Null.**
+- For the simulation: the old rule with G32's layout, which has to reproduce G32's measured premium tail before the simulation can say anything about the new rule; it does (0.219 s against 0.21 and 0.24 s).
+- For the elastic faults: the same probe on the fixed server, which passes.
+- For the replay: the old rule on 5adf04e's `bench/`, which has to reproduce G27's and G29's admissions, reconfigurations and update counts before the rule now can be compared with it; it does.
+
+**Cost.**
+103 s of wall clock for the five probe runs; no GPU.
+
+**What it overturns.**
+- G32's premium claim, that under 15% overload weights keep 6 premium users at weight 4 within the SLO at worst p95 0.16-0.24 s (title, P4), is not supported: the short tail rests on the rank tie-break.
+  With ties by release the simulation gives 0.807-0.824 s, and whether the GPU, whose service varies, keeps that under 1 s is for the re-run.
+  G32's runner now runs the release rule; its re-run is pending.
+- G32's weighted shares (0.99-1.02 of each user's weighted share in `shares`) are not affected: the tie rule only orders users with equal passes, and the served counts follow the passes.
+- Withdrawn until re-run, because the `elastic` arms without `--phase` served and timed releases back-filled from before the configuration change:
+  - G27: elastic upgrades take the latency headroom with them, and one saturated `elastic` run of two fails (title, What it overturns), with P2's refutation (saturated `elastic` r1 at 1.000 s) and the `elastic` half of P4's (0.48-1.00 s);
+  - G29: without phase, elastic upgrades miss the SLO in 3 of 4 runs (title), with the `elastic` rows' worst p95 (0.918-1.062 s) and P4's jitter `elastic` refutation (1.059-1.062 s).
+  Every other latency, update count and utilisation of those `elastic` arms goes with them, and so does G27 P5 (light `elastic` 25 points of utilisation above `floor`, busy share 0.91), whose GPU time included the back-filled updates.
+  In the replay under the rule now the jitter `elastic` arm passes at 0.343 s, so G29's "random joins do not save the unphased server" may not survive the re-run.
+- G29's "What phase costs", that the elastic arms serve about 1% fewer updates with phase (2,891-2,902 against 2,915-2,935), the releases skipped when a re-placed user's next release moves later, is not supported.
+  The unphased counts include back-filled releases, and under the rule now the replay gives phase 0.4-2.4% more updates.
+  Phase's other cost, the first keyframe's wait (0.36-0.50 s), stands.
+- G27's reconfigurations (133 light, 148 saturated) count changes undone at the same instant; under the rule now the replay gives 57 and 86.
+- Not affected: G27's and G29's admissions and qualities (the allocator's decisions, replayed offline in both), and the latencies and update counts of the `floor`, `floor-phase` and `elastic-phase` arms as measured.
+  Without upgrades no configuration changes, `--phase` places every release after a change at or after it, and a release replaced at a change or left at a leave was not served before the fixes either, so logging it as a drop changes no latency.
+  So G29's latency comparison of `floor` against `floor-phase` stands, as do the phase arms' worst p95 (P3).
+- Not checked in any G27 or G29 run: their pass rule asks for every release before its leave served, but the summary expected no count from an elastic user, so a release left at a leave or replaced at a change failed no run; their passes rest on p95, exit code and OOM only.
+  The replay under the rule now leaves 1 and 2 releases waiting at a leave in jitter `floor-phase` and `elastic-phase`, so G29 P2 (every phase run passes, 8 of 8) holds on p95 only, and the registered rule would fail those runs if the GPU did the same.
+  The `floor` passes of G27 and G29 and the aligned phase passes are unchecked too, though the replay leaves no release at a leave in them.
+  A re-run reports `dropped_at_leave` and `dropped_at_change` per user beside the pass, which `meets_slo` still does not use.
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
@@ -2339,3 +2461,10 @@ Nothing. It extends G28: the CPU part G28 measured is now optional.
 | Running the JPEG decode on its own thread keeps back-to-back StreamSplat at 0.97-1.02x pre-decoded frames (G30 P1) | G30 | 0.969x; with `--period 0` every release is at go, so the thread decodes ahead, yet its CPU time still slows the loop. |
 | Decoding each keyframe in the GPU loop on the CPU keeps the worst p95 within 0.05 s of pre-decoded frames (G30 P4, reported) | G30 | 0.11-0.76 s against 0.07 at 11-13 users: the inline decode's p99 is 31 ms; on a thread the tail matches. |
 | Capping the heavy user's process at 35% of the SMs costs 5-25% of the updates served with round-robin, and leaves the heavy user 2-5 updates/s against 4.5-5.5 (G31 P4) | G31 | 4.3% (15.1 against 15.8 /s); the heavy user got 5.1 /s under the cap and 5.8 under round-robin, all just outside in the cap's favour. |
+| Under 15% overload, weights keep 6 premium users at weight 4 within the SLO at worst p95 0.16-0.24 s while 12 best-effort users absorb the overload (G32 title, P4) | G35 | The short tail came from ordering equal passes by rank with the premium users at ranks 0-5: simulated 0.219 s, against 0.807-0.824 s at ranks 12-17 or with ties by release; GPU re-run pending. |
+| Elastic upgrades take the latency headroom, one saturated `elastic` run of two fails (1.000 s), so G27 P2 is refuted; and P4's `elastic` worst p95 0.48-1.00 s (G27) | G35 | Withdrawn until re-run: the `elastic` arm without `--phase` served releases back-filled from before a configuration change; admissions, qualities and the `floor` arm's latencies stand. |
+| Without phase, elastic upgrades miss the SLO in 3 of 4 runs (`elastic` worst p95 0.918-1.062 s), and G29 P4's jitter `elastic` range is refuted at 1.059-1.062 s (G29) | G35 | Withdrawn until re-run, as for G27; replayed under the rule now, jitter `elastic` passes at 0.343 s. The other three arms' latencies stand. |
+| With upgrades the light-load GPU is 25 points busier than at the floors (90.0 against 64.7%, busy share 0.91), and the `elastic` arms serve 3,556-3,558 and 2,935-2,937 updates, 2,915-2,917 with jitter (G27 P5, G29) | G35 | Withdrawn until re-run: the GPU time and the counts include back-filled releases, 1.0-3.4% of the updates in the replay. |
+| Phase costs the elastic arms about 1% of their updates (2,891-2,902 against 2,915-2,935), the releases skipped when a re-placed user's next release moves later (G29) | G35 | The unphased counts include back-filled releases; replayed under the rule now, phase serves 0.4-2.4% more. |
+| Every phase run meets the SLO, 8 of 8 (G29 P2) | G35 | Holds on p95, exit code and OOM only: no run checked that every release before its leave was served, and the replay leaves 1-2 releases at a leave in each jitter phase arm. |
+| G27's elastic arms reconfigure users 133 times light and 148 saturated (G27) | G35 | Counts changes undone at the same instant, when a leave and a join coincide; 57 and 86 in the replay under the rule now. |
