@@ -29,9 +29,11 @@ Memory is not the limit: 14 users use 4,884 MiB, about 10% of the card.
 | Path | What it holds |
 |---|---|
 | `bench/` | The measurement harness. `capacity.py` runs N users; `sweep_lib.sh` holds the functions the runners share. |
+| `bench/live_ha.sh`, `bench/live_ha.py` | SplatServe with failover (G45, issue #42): a TCP proxy and supervisor holds the public port, runs the live server behind it and, by default, a warm standby beside it; when the active server dies it switches, closes the clients (the page reconnects by itself) and starts another standby. Same URLs as `live.sh`; `DOCKER_GPUS` as capacity.py. `--fault-at S` kills the active server for the experiment. |
 | `experiments/<study>/run_G<n>_<slug>.sh` | The runners of the four final experiments: G8 (quality of the released model), G12 (bf16 model), G15 (released against Opt), G16 (Opt+DepthBF16). Each writes its numbers to `outputs/` (untracked). |
 | `experiments/isolation/run_G21_heavy-user-round-robin.sh` | Issue #5's first step: does one user who sends keyframes too fast delay the others, and does serving the users in turn (`--policy rr`) stop it? |
 | `probes/` | Checks that the runners call before they time anything: model equivalence, and the server's scheduling (`scheduler_check.py`, `serve_policy_check.py`). |
+| `experiments/isolation/run_G45_live-failover.sh` | Issue #42 on the real server: with real WebSocket users, how long does each wait for its next result after the server process is killed, with a cold restart or a warm standby behind `live_ha.py`, and what do the proxy and the standby cost? Its header holds the registration. |
 | `LOG.md` | The experiment log: question, command, number and what each entry overturns. Read an entry when you need the evidence for a number. |
 | `.claude/rules/` | Rules for coding agents, such as the check before every push. |
 | `docker/` | The StreamSplat image and the TeX image. |
