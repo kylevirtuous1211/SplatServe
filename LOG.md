@@ -3144,6 +3144,61 @@ bash experiments/visor/run_G47_s2tok-visor.sh metrics    # outputs/visor/G47/met
 
 ---
 
+## G48 - With every user's scene memory full (stump, 89-92% of updates at the cap), the live server still serves 5 S2Tok users at one update per second, as predicted, and 6 fail in both repeats; at 5 users the loop is 84% busy while every memory is full, and from 6 it saturates at 5.7 updates per second, so no MPS plan follows
+
+**Question.**
+How many S2Tok users does the live server keep within the SLO when every user's scene memory is full?
+G45b measured 5 on bonsai, which fills only at update 165 of 179, so 8-22% of its updates ran with a full memory and its 5 was not the full-memory capacity.
+
+**Setup.**
+- Lane: the report's main table; registered in plan mode on 2026-12-16 as an amendment to the capacity plan (step 2 on stump instead of the rule's bonsai, plus the scope check and the MPS reading below), fixed in the runner's header before any run.
+- Runs 2026-12-16 12:41-13:34Z on this machine's RTX 6000 Ada, driver 595.112.07, commit da1f3ee (clean).
+- G45b's step 2 unchanged but for the scene: a fresh server per run (`bench/live.sh --model s2tok`, admission off), N simulated users 0.25 s apart, each walking stump's 125 `images_4` photos to the end and back from 7 photos after the previous user, 180 s, N = 1, 2, ... with 2 repeats until two N in a row fail in both, G34's SLO.
+- Prediction: G45b's step 1 for stump, floor(0.89 s / 157 ms) = 5.
+- Contamination: only the server on the GPU and the CPUs 1.0-3.9% busy in every run; no run was redone.
+
+**Pre-registered hypotheses.**
+- Scope: at least 80% of each run's updates are made with a full memory.
+- H1: capacity of at least 3; refuted below 3.
+- H2: capacity within 1 of the prediction; refuted at 3 or fewer.
+- MPS: the loop's busy share while every memory is full, at capacity, under 0.8 asks for a separate MPS or multi-process plan; at 0.8 or more, none.
+
+**Command.**
+```
+bash experiments/capacity/run_G48_s2tok-capacity-full.sh            # after G45b
+bash experiments/capacity/run_G48_s2tok-capacity-full.sh metrics    # outputs/capacity/G48/metrics.json
+```
+
+**Results** (2 repeats per N; the ranges are over the repeats).
+
+| N | pass | worst e2e p95 | median user's e2e p50 | update p50 | updates at the cap | every memory full from | loop busy then | updates per second | egress | GPU memory | power | dropped |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 2 of 2 | 176-177 ms | 167-172 ms | 155-156 ms | 89% | 20 s | 0.15-0.16 | 1.01 | 11.4 Mbit/s | 11,977 MiB | 100-105 W | 0 |
+| 2 | 2 of 2 | 178-179 ms | 172-174 ms | 156 ms | 90% | 20-21 s | 0.31 | 2.00 | 23.0 Mbit/s | 12,031-12,047 MiB | 140-142 W | 0 |
+| 3 | 2 of 2 | 179 ms | 168-169 ms | 157-158 ms | 91% | 20 s | 0.47 | 2.99 | 33.7 Mbit/s | 11,923 MiB | 176-178 W | 0 |
+| 4 | 2 of 2 | 180-182 ms | 171 ms | 159 ms | 92% | 21 s | 0.63 | 3.99 | 44.2 Mbit/s | 12,007 MiB | 216-217 W | 0 |
+| 5 | 2 of 2 | 281-284 ms | 195-196 ms | 169-170 ms | 92% | 21 s | 0.84 | 4.99 | 55.5-55.6 Mbit/s | 12,095 MiB | 252-254 W | 0 |
+| 6 | 0 of 2 (6 of 6 users miss) | 1,134-1,136 ms | 589-590 ms | 176 ms | 92% | 21 s | 1.00 | 5.70-5.71 | 62.7 Mbit/s | 12,165 MiB | 278-279 W | 48 |
+| 7 | 0 of 2 (7 of 7 miss) | 1,146-1,155 ms | 626-633 ms | 176 ms | 91% | 21 s | 1.00 | 5.75-5.77 | 64.9-65.1 Mbit/s | 12,237-12,297 MiB | 280 W | 213 |
+
+- Every hypothesis holds: the scope (89-92% of updates at the cap in every run), H1 (5 against 3) and H2 (5 against the prediction of 5).
+- MPS: the busy share while every memory is full is 0.84 at capacity, above 0.8, so no MPS plan follows; from N = 6 the loop is busy all the time and serves at most 5.7-5.8 updates per second, so every user falls behind at once.
+- Bytes per update: median 1.33-1.44 MB, at most 2.13 MB; each user adds about 11 Mbit/s of egress.
+- The update at the cap costs 155-159 ms up to N = 4 and 169-176 ms from N = 5, while the board's power rises from 100 W at one user to 280 W at six; whether the GPU slows its clock near its power limit was not measured.
+
+**What it means.**
+- On this GPU the live server serves 5 S2Tok users with full scenes at one update per second, the number the single-user cost predicts; G45b's 5 on bonsai also holds when every memory is full.
+- The limit is the loop's own time: one process doing one user's update at a time is busy 84% of each second at 5 users and saturated at 6, so there is no time between updates to give another process.
+  Whether the GPU idles inside an update was not measured (nvidia-smi reads near 0); in G47 two processes on the GPU made each other's updates about twice as long.
+- For the demo, 5 phones at most.
+
+**Overturns.** Nothing refuted.
+It settles G45b's open scope: 5 users holds with every memory full.
+
+**Files.** `experiments/capacity/run_G48_s2tok-capacity-full.sh`, with G45b's `bench/live_lib.sh` and `bench/live_metrics.py`; raw outputs under `outputs/capacity/G48/` (untracked).
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
