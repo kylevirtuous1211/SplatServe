@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-"""Numbers from one run of the live server with simulated users (bench/live_lib.sh; G45, G46): the server's events as
+"""Numbers from one run of the live server with simulated users (bench/live_lib.sh; G45b, G46): the server's events as
 the users' dashboard saw them (<run>/control.jsonl), the users' records (<run>/users.json) and the runner's 1 s
 samples (<run>/samples.txt: time | GPU compute PIDs | power W | GPU utilisation % | GPU memory MiB | /proc/stat).
 nvidia-smi's utilisation read 0% through most S2Tok runs while the power rose (and 100% under a saturating matrix

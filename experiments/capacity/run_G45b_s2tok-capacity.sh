@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# G45 (LOG.md). How many S2Tok users does the live server keep within the SLO on this RTX 6000 Ada at one keyframe
+# G45b (LOG.md). How many S2Tok users does the live server keep within the SLO on this RTX 6000 Ada at one keyframe
 # per user per second, when every user's scene memory is full? S2Tok has served one user at a time so far; G43's
 # "11 users" was floor(0.9 s / median step) offline, on 252x252 squares and mid-size scenes. Each S2Tok update gets
 # slower as the user's scene grows, until its 4000 scene tokens are full (nothing more is admitted), so a capacity
@@ -32,16 +32,16 @@
 #   Step 1 "flat at the cap" is refuted for a scene when a 50-update block's median rises more than 10% after the cap.
 #   Scope: every user's scene memory full; typical scenes are cheaper and not claimed.
 #
-# Usage: bash experiments/capacity/run_G45_s2tok-capacity.sh            (resumable)
-#        bash experiments/capacity/run_G45_s2tok-capacity.sh metrics    (re-derive outputs/capacity/G45/metrics.json)
+# Usage: bash experiments/capacity/run_G45b_s2tok-capacity.sh            (resumable)
+#        bash experiments/capacity/run_G45b_s2tok-capacity.sh metrics    (re-derive outputs/capacity/G45b/metrics.json)
 set -u
 cd "$(dirname "$0")/../.."
 PY=python3
-OUT=${G45_OUT:-outputs/capacity/G45}
-PORT=${G45_PORT:-8790}
-DURATION=${G45_DURATION:-180}
-SCENES=${G45_SCENES:-"bicycle bonsai counter garden kitchen room stump"}
-MAX_N=${G45_MAX_N:-16}
+OUT=${G45b_OUT:-outputs/capacity/G45b}
+PORT=${G45b_PORT:-8790}
+DURATION=${G45b_DURATION:-180}
+SCENES=${G45b_SCENES:-"bicycle bonsai counter garden kitchen room stump"}
+MAX_N=${G45b_MAX_N:-16}
 DATA=$(realpath -m "${MIPNERF360:-$HOME/datasets/mipnerf360/360_v2}")
 IMAGE=${S2TOK_LIVE_IMAGE:-s2tok-live:96e8f58}
 source bench/live_lib.sh
@@ -128,4 +128,4 @@ for users in $(seq 1 "$MAX_N"); do
   [ "$fails" -ge 2 ] && break
 done
 report
-echo "G45 done"
+echo "G45b done"

@@ -1,4 +1,4 @@
-# Sourced by the S2Tok live-capacity runners (G45, G46), after G34's runner: a fresh S2Tok server for every run
+# Sourced by the S2Tok live-capacity runners (G45b, G46), after G34's runner: a fresh S2Tok server for every run
 # (bench/live.sh --model s2tok, loopback, its defaults: round-robin, latest-wins, q8, 4000 scene tokens, period 1 s),
 # N simulated users (probes/live_client.py) in the same image, and G34's contamination rule.
 # The runner sets PY, OUT, PORT, DURATION, DATA (mounted read-only for the users) and IMAGE first.
