@@ -3,6 +3,7 @@
 Append-only.
 A later entry corrects an earlier one; entries are never edited.
 Entries carry the prefix `G` (GPU sharing: many users, one GPU) and a running integer that is never reused.
+Collision: G45 was taken on 2026-12-16 by a teammate's warm-standby entry (PR #44) and by the S2Tok capacity entry on another branch; the later one, begun after the teammate's first G45 commit, is G45b.
 The prefix `V` used in `docs/implementation_plan.md` belongs to the earlier streaming plan and is not available here.
 The index of refuted claims is at the foot of this file; new entries go above it.
 
@@ -2936,6 +2937,91 @@ bash experiments/whole-scene/run_G44_s2tok-step0.sh metrics    # outputs/whole-s
 **Overturns.** Nothing; it is the first measurement of S2Tok in a browser.
 
 **Files.** `experiments/whole-scene/run_G44_s2tok-step0.sh`, `experiments/whole-scene/g44.py`, `experiments/whole-scene/g44_browser.mjs`; raw outputs under `outputs/whole-scene/G44/` (untracked).
+
+---
+
+## G45b - S2Tok's live server serves 5 users at one update per second on the RTX 6000 Ada, as one user's cost at a full scene memory (155-157 ms) predicts, and 6 fail in both repeats; but on the scene the rule chose (bonsai, full only at update 165) just 8-22% of the updates ran with a full memory, so the 5 holds for 3-minute bonsai sessions, not for every user's memory full
+
+**Question.**
+How many S2Tok users does the live server serve at one update per second when every user's scene memory is full, and does one user's cost at the full memory predict that number?
+S2Tok had served one user at a time; G43's 11 users was a one-stream bound from a 78 ms update at a smaller input, and an S2Tok update grows slower as the user's scene grows, until its 4000 tokens are full.
+
+**Setup.**
+- Lane: the report's main table; registered in plan mode on 2026-12-16 (step 1 and 2 of the capacity plan), the hypotheses fixed in the runner's header before any run.
+- Numbered G45b: G45 is a teammate's warm-standby entry (PR #44), begun earlier the same day.
+- Runs 2026-12-16 10:33-11:54Z on this machine's RTX 6000 Ada, driver 595.112.07, commits 74f05d3 and 6606417 (the same code; clean).
+- Server: `bench/live.sh --model s2tok` (448x252 input, 4000 scene tokens, q8 static whole-scene updates, round-robin, latest-wins, period 1 s), admission off (margin 100), a fresh server per run.
+- Users: `probes/live_client.py` over loopback, 0.25 s apart, each walking a Mip-NeRF 360 scene's `images_4` photos at one per second (centre-cropped to 16:9 and 512x288) to the end and back, user i starting 7 photos after user i - 1; 180 s.
+- Step 1: one user on each of the 7 scenes; from its updates, the update at which the memory is full, the cost t at the cap (median of the last 30 updates), and the prediction floor(0.89 s / t), the server's own admission rule.
+- Step 2: N users on the most expensive of the scenes that fill the cap, N = 1, 2, ... with 2 repeats, until two N in a row fail in both.
+- Pass (G34): every keyframe but the first and last gets a result, and every user's p95 from JPEG arrival to shown is at most 1 s.
+- Contamination: every run had only the server on the GPU and the CPUs 0.8-3.9% busy; no run was redone.
+- The GPU's busy share is the server loop's (the sum of update times over the run's span), because nvidia-smi's `utilization.gpu` reads near 0 during S2Tok updates while the power rises.
+
+**Pre-registered hypotheses.**
+- H1: capacity of at least 3; refuted below 3.
+- H2: capacity within 1 of step 1's prediction; refuted at 2 or more below.
+- Flat at the cap: refuted for a scene when a 50-update block's median rises more than 10% after the memory is full.
+- Scope: every user's scene memory full; typical scenes are cheaper and not claimed.
+
+**Command.**
+```
+bash experiments/capacity/run_G45b_s2tok-capacity.sh            # step 1, then step 2
+bash experiments/capacity/run_G45b_s2tok-capacity.sh metrics    # outputs/capacity/G45b/metrics.json
+```
+
+**Results, step 1** (one user, 179 updates per scene).
+
+| scene | tokens at the end | full at update | t | prediction | bytes per update, max | e2e p95 |
+|---|---|---|---|---|---|---|
+| bicycle | 4000 | 19 | 155 ms | 5 | 2.45 MB | 178 ms |
+| bonsai | 4000 | 165 | 157 ms | 5 | 2.20 MB | 183 ms |
+| stump | 4000 | 21 | 157 ms | 5 | 1.74 MB | 176 ms |
+| counter | 3754 | | 144 ms | 6 | 1.85 MB | 167 ms |
+| room | 2894 | | 115 ms | 7 | 1.78 MB | 139 ms |
+| garden | 2723 | | 110 ms | 8 | 1.82 MB | 132 ms |
+| kitchen | 2209 | | 96 ms | 9 | 1.29 MB | 119 ms |
+
+- Bicycle and stump stay flat after the cap: their three 50-update blocks' medians are 155 ms and 157 ms, within 0.5% of each other.
+- Bonsai fills too late for a 50-update block, so its flatness is untested; the runner reports it as flat because no block rose.
+- Bonsai's update grows from 64 ms (its first 10 updates) to 157 ms as its scene grows from 601 to 4000 tokens.
+- For the scenes that do not fill, t is the last 30 updates' median, a cost below the cap's.
+
+**Results, step 2** (bonsai, the most expensive of the three that fill by under 1 ms; 2 repeats per N).
+
+| N | pass | worst e2e p95 | update p50 | updates at the cap | update at the cap, p50 | loop busy, whole run | loop busy, last 30 s | egress | GPU memory | dropped |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 2 of 2 | 177-182 ms | 110-112 ms | 8% | 157-159 ms | 0.11-0.12 | 0.16 | 13.7 Mbit/s | 12,507 MiB | 0 |
+| 2 | 2 of 2 | 179-181 ms | 116-117 ms | 18% | 158-159 ms | 0.24 | 0.32 | 28.8 Mbit/s | 12,549-12,555 MiB | 0 |
+| 3 | 2 of 2 | 183-184 ms | 121 ms | 22% | 161-162 ms | 0.36 | 0.48 | 43.2 Mbit/s | 12,671-12,677 MiB | 0 |
+| 4 | 2 of 2 | 182-187 ms | 117 ms | 17% | 160-162 ms | 0.47 | 0.63 | 56.3-56.5 Mbit/s | 12,793-12,795 MiB | 0 |
+| 5 | 2 of 2 | 282-287 ms | 121-122 ms | 18% | 176 ms | 0.62 | 0.84 | 71.0 Mbit/s | 12,891-12,913 MiB | 0 |
+| 6 | 0 of 2 (4 of 6 users miss) | 984-994 ms | 126 ms | 19% | 178 ms | 0.75 | 1.00 | 85.2 Mbit/s | 12,985 MiB | 10 |
+| 7 | 0 of 2 (7 of 7 miss) | 1,062-1,094 ms | 125-126 ms | 17% | 178 ms | 0.83 | 1.00 | 93.0 Mbit/s | 13,073-13,075 MiB | 75 |
+
+- Capacity 5, in both repeats: H1 holds (5 against 3) and H2 holds (5 against the prediction of 5).
+- The columns "updates at the cap", "update at the cap" and "loop busy, last 30 s" were computed after the run from the events' `state_bytes` and times; the others are the runner's.
+- Each user adds about 95 MiB of GPU memory and 14 Mbit/s of egress.
+
+**The scope did not hold.**
+- The registered rule picked bonsai, which fills only at update 165 of 179, so in step 2 only 8-22% of the updates ran with a full memory: the run measured 3-minute bonsai sessions whose memories fill near their end, not every user's memory full.
+- At the cap an update costs 157-162 ms up to N = 4 and 176-178 ms from N = 5; 5 users at 176 ms take 0.88 s of every second, at the 0.89 s margin, so whether 5 users all at a full memory pass is not measured here.
+- Stump fills at update 21 and costs the same 157 ms; its step 2 would answer that and is not run (a change to the registration).
+
+**The MPS trigger.**
+- The plan asks for a new plan when the GPU is less than 80% busy at capacity; the registered reading, the loop's busy share over the whole run, is 0.62 at N = 5, so it fires.
+- Over the last 30 s, when more memories are full, the loop is 0.84 busy at N = 5 and 1.00 at N = 6 and 7: the whole-run share averages in the cheap early updates, and the users fail when the loop is saturated, not while the GPU waits.
+- How busy the GPU itself is inside an update is not measured (nvidia-smi reads near 0).
+
+**What it means.**
+- On this GPU the live server serves about 5 S2Tok users, half of G43's one-stream bound, because at the live input and a full memory an update costs 155-157 ms, not 78 ms.
+- One user's cost at the cap predicts the capacity through the admission rule; sharing the loop adds about 12% per update from N = 5 (176 against 157 ms), a mechanism not tested.
+- For the demo, 5 phones is the measured limit on this scene and 4 the safe number until a scene that fills early is measured.
+
+**Overturns.** Nothing refuted.
+G43's 11 users was a one-stream bound at a 78 ms median update; the capacity measured on the live server is 5.
+
+**Files.** `experiments/capacity/run_G45b_s2tok-capacity.sh`, `bench/live_lib.sh`, `bench/live_metrics.py`, `probes/live_client.py`; raw outputs under `outputs/capacity/G45b/` (untracked).
 
 ---
 
