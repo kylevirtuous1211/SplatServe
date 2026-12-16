@@ -84,12 +84,14 @@ def metrics(root):
         if done(d):
             b, scene = g39.metrics_b(d), scene_b(d)
             rows = b.pop("rows")
-            m["B"] = {"total_ms": [round(r["total_ms"]) for r in rows], "ok": [r["ok"] for r in rows],
+            m["B"] = {"moves_tried": len(json.loads((d / "part.json").read_text())["rows"]),
+                      "total_ms": [round(r["total_ms"]) for r in rows], "ok": [r["ok"] for r in rows],
                       "lost_keyframes": [r["lost_keyframes"] for r in rows], "gap_s": [round(r["gap_s"], 3) for r in rows],
                       "bytes": sorted({r["bytes"] for r in rows if r["bytes"]}),
                       "scene_full_and_kept": kept(scene), "scene": scene, **b}
     m["pass"] = {
-        "migration_no_keyframe_lost": "B" in m and all(m["B"]["ok"]) and all(x == 0 for x in m["B"]["lost_keyframes"]),
+        "migration_no_keyframe_lost": "B" in m and len(m["B"]["ok"]) == m["B"]["moves_tried"] > 0 and all(m["B"]["ok"])
+                                      and all(x == 0 for x in m["B"]["lost_keyframes"]),
         "scene_kept": "A1" in m and "B" in m and m["A1"]["scene_full_and_kept"] and m["B"]["scene_full_and_kept"],
         "hibernate_releases_all": "A2" in m and m["A2"]["toggles_ok"] and m["A2"]["smi_hibernated_max_mib"] == 0}
     (root / "metrics.json").write_text(json.dumps(m, indent=1, default=str))
