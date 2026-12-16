@@ -2180,6 +2180,88 @@ bash experiments/isolation/run_G32_weights.sh metrics   # re-derives outputs/iso
 
 ---
 
+## G44 - When the one server process dies, a warm standby brings every user's next update back in 0.9-1.7 s with no keyframe lost, against 12.6-13.4 s and 11-12 lost keyframes with a cold restart, for 4.3 GiB of GPU memory and no latency before the fault; the standby's median recovery is 1.303 s against cold's 12.995, 10.0x and 4 ms short of the registered 10x (meow4, RTX 5080)
+
+**Question.**
+Issue #42, fault tolerance.
+G26 showed that splitting the server into processes adds no users and costs 4.5 GiB each; what the split buys is isolation, never measured. The one server process exits on a bug, an undecodable keyframe or an OOM, and every user it serves disconnects together. After such a fault, how long does each user wait for its next update with a new server started after the fault (cold restart), how much of that wait does a second server set up and warmed up beside the first remove (warm standby: Cuju's primary/backup, FaaS's warm pool), and what does the standby cost before the fault?
+Registered in plan mode, approved 2026-12-09 as G34; renumbered G44 on 2026-12-15 (G34 taken by the live server's capacity, G36 by the driver recheck). Amended, approved before any timed run: 2026-12-15 (step 0.5, P4/P5 tied to the ramp, the run length 60 -> 90 s) and 2026-12-16 (the ramp's own threshold tied to its lowest point); the runner header carries the text.
+
+**Setup.**
+- Lane: exploratory; registration in the runner header (c339fee).
+- `bench/capacity.py sweep --fault-at 20 --fault-rank 0 --recovery {cold,standby}` (88be601): the primary raises at user 0's first update released 20 s or more after go, after a fault line in every user's log, and exits 1. `cold`: once the primary's docker client exits, sweep starts a new server container, which sets up (torch, the models to the GPU), primes and warms up, then takes over. `standby`: a second server container, set up and warmed up beside the primary from the start, waits for a takeover file that sweep writes once the primary has exited. The process that takes over resumes from the users' logs: a user's next keyframe follows the last one handled, the keyframes released in between except the newest are dropped as outage, and its cached features are gone, so its first update primes again, as a joining user's does. Detection is the docker client's exit, not a heartbeat timeout.
+- Server: G22's configuration (OptD with pinned frames, ViT-L depth, `--batch 1 --cache --bf16 --nosync --no-checkpointing --graphs --depth-bf16 --pinned-inputs`), compile off, time-slicing, one server.
+- Load: N users at 1 Hz, phases evenly staggered, 3 warm-ups, 90 s, SLO p95 <= 1 s. N from step 0.5 (below): the ramp held 6 and 8 users (worst p95 0.1177 and 0.1176 s) and not 10 (5.77 s), so N* = 8 and **N = 5** (2/3 of N*, at most 10).
+- Arms `cold` and `standby`, interleaved, 3 repeats each.
+- Step 0 (2 users, 40 s, fault at 3 s): both arms through the bug checks; cold recovery 11.9 s, standby 1.0-1.1 s.
+- Bug checks, exit 3 on failure, all passed: `probes/failover_check.py` in the image without a GPU (FAILOVER_OK); in every run the primary exited non-zero, every user has exactly one fault line, all at the same time, 20-21.5 s after go, every keyframe handled exactly once across the processes, every drop an outage drop released before the takeover, no update between the fault and the takeover, the primary silent after its fault and the replacement before its takeover, the resume line in the arm's role.
+- **Environment: meow4, not the Ada.** RTX 5080 (16 GB, compute 12.0, driver 580.196.07), Ubuntu 26.04, Docker 29.10.1 with the GPU given by CDI (`DOCKER_GPUS="--device nvidia.com/gpu=all"`; that Docker rejects `--gpus all`), image `streamsplat:5d686e9-cu128` (sha256:8a8968aa...: the pinned environment with torch 2.7.1+cu128, torchvision 0.22.1, triton 3.3.1, sympy 1.14, typing-extensions 4.16, no xformers, whose 0.0.31 flash-attention kernel fails on this GPU; DINOv2 then runs PyTorch's attention). `reproduce.sh smoke` with that image: G8's quality on `car-shadow` and `judo`, 64 windows, max change **0.054 dB** from G8 (0 bitwise equal; registered gate 0.1 dB); `fast` 8.23 and `depthbf16` 8.56 updates/s back to back (the Ada: 11.64 and 15.71), ratio 1.04 against 1.35. Absolute numbers here are this machine's; the Ada with the pinned image is the planned second environment and has not run yet.
+- Run 2026-12-15 18:29-18:57Z at c339fee (every `meta.json`), default clocks; step 0 2 runs, ramp 3 runs, timed 6 runs, none redone, `foreign_procs` empty in all. (The ramp's 6-user point ran at an earlier revision of the runner whose absolute 0.10 s threshold rejected it; the point itself is unchanged and the amended rule re-read it.)
+
+**Command.**
+```
+STREAMSPLAT_IMAGE=streamsplat:5d686e9-cu128 DOCKER_GPUS="--device nvidia.com/gpu=all" \
+  bash experiments/isolation/run_G44_failover.sh           # resumable; on the Ada, without the two variables
+bash experiments/isolation/run_G44_failover.sh metrics   # re-derives outputs/isolation/G44/metrics.json
+```
+
+**Result.**
+
+Step 0.5, the load ramp (no fault, 40 s each):
+
+| N | holds | worst p95 (s) | GPU MiB max |
+|---|---|---|---|
+| 6 | yes | 0.1177 | 4450 |
+| 8 | yes | 0.1176 | 4656 |
+| 10 | no | 5.7681 | 4662 |
+
+Capacity at 1 Hz on this machine is 8-9 users (8.6 updates/s saturated); p95 is flat at the 117 ms service time below it. P4's and P5's threshold: 1.5 x 0.1177 = 0.177 s.
+
+Timed runs, 5 users, fault at 20 s, 3 repeats each:
+
+| arm | users recovered | recovery median, min, max (s) | gap max (s) | outage drops, max per user | worst p95 before (s) | p95 after, max (s) | GPU MiB before the fault |
+|---|---|---|---|---|---|---|---|
+| `cold` | 15/15 | 12.995, 12.578, 13.402 | 14.085 | 12 | 0.118 | 0.118 | 4448 |
+| `standby` | 15/15 | **1.303, 0.894, 1.726** | 1.810 | **0** | 0.117 | 0.117 | 8891 |
+
+Where the time goes (mean over the 3 repeats):
+
+| phase | `cold` (s) | `standby` (s) |
+|---|---|---|
+| detect: fault to the docker client's exit | 0.743 | 0.698 |
+| start: `docker run` to the process | 0.208 | - |
+| setup: torch, models to the GPU | 9.163 | - |
+| warmup | 2.268 | - |
+| handover: takeover file to the resume line | 0.000 | 0.002 |
+| first update after the takeover | 0.204 | 0.204 |
+| last user's first update after the takeover | 1.017 | 1.011 |
+
+- **A cold restart costs every user 12.6-13.4 s**, in every repeat (medians 12.995, 12.996, 12.984 s): 0.7 s to notice, 0.2 s to start the container, **9.2 s of setup** (importing torch, loading the models), 2.3 s of warm-up, then the 5 users' first updates, 0.2 s each in turn. Each user loses 11-12 keyframes (one per second of outage, less the newest, which is served).
+- **The standby takes over in 0.9-1.7 s and loses nothing**: 0.7 s to notice, then the same 0.2 s per user to prime again; no keyframe is dropped because the outage is shorter than the 1 s period, so at most one keyframe is pending and it is the newest.
+- **Recovery is serial after both**: user k's recovery is the common part plus k x 0.204 s (standby 0.899, 1.101, 1.303, 1.504, 1.706 s), because each user's first update primes its cache again and the server serves them in turn. With N users the last one waits N x 0.2 s more than the first.
+- **The standby costs memory, not latency**: before the fault, worst p95 0.117 s against 0.118 s, and 8891 against 4448 MiB on the GPU: **4.34 GiB, 2.0x**, a whole second server (weights, CUDA context and graphs; G26's per-process 4.5-4.6 GiB on the Ada). The server's memory is per process, not per user (37 MiB each, G11), so a standby doubles it at any N. Whether that is a real cost depends on the card: on one serving this system alone the memory was idle (G26: a second process adds no users), on a shared card it is taken from the other tenants, and an 8 GB card has no room for it.
+- **Both arms are back at the unloaded latency after the takeover**: every user's p95 from 3 s after it is 0.117-0.118 s, the service time.
+
+**Null.**
+`cold`: the same fault, load and server with the recovery that needs no second process, interleaved with `standby` at every repeat.
+
+**Against the predictions registered in the runner header.**
+- P1 cold: every user's recovery 10-60 s; refuted if any user's is under 5 s: **holds** (12.578-13.402 s; none under 5 s).
+- P2 standby: every user's recovery <= 2 s and <= 2 keyframes lost: **holds** (0.894-1.726 s; 0 lost).
+- P3 the standby's median recovery <= 1/10 of cold's: **refuted** (1.303 s against 12.995 / 10 = 1.2995 s: 10.0x, 4 ms over). The miss is the serial re-priming, 0.204 s per user, which the standby pays as cold does; detection (0.70 s) and the median user's three primes (0.61 s) make its 1.30 s.
+- P4 before the fault, the standby arm's worst p95 within 10 ms of cold's, both <= 1.5x the ramp's p95 at the chosen N (0.177 s), and 3.5-5.0 GiB added: **holds** (0.117 against 0.118 s; 4.34 GiB).
+- P5 from 3 s after the takeover, every user's p95 <= 0.177 s in both arms: **holds** (0.117-0.118 s).
+
+**Cost.**
+28 min wall clock on meow4 (18:29-18:57Z; step 0 3 min, ramp 10 min, timed 14 min), after a 10 min smoke; the lab's own GPU, no charge. Building the `-cu128` image took three attempts (sympy and typing-extensions pins, then xformers).
+
+**What it overturns.**
+- Nothing measured before; this is the first measurement of what G26's split buys. Its 4.5 GiB per process is the price of a standby that turns a 13 s outage with 12 lost keyframes into a 1-2 s one with none.
+- P3's 10x was almost exactly met and not beaten: the standby removes setup and warm-up (11.4 s of cold's 13.0) but keeps detection and the per-user re-prime. The next 1 s would come from keeping the standby's caches warm (replicating state, as Cuju does) or detecting the fault faster, not from more GPU.
+- Not tested: a heartbeat timeout (a deployment adds its timeout to every number here); a whole-GPU fault (a standby on the same card does not survive it); a standby on another card; this experiment on the Ada with the pinned image (planned, the second environment).
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
@@ -2213,3 +2295,4 @@ bash experiments/isolation/run_G32_weights.sh metrics   # re-derives outputs/iso
 | Running the JPEG decode on its own thread keeps back-to-back StreamSplat at 0.97-1.02x pre-decoded frames (G30 P1) | G30 | 0.969x; with `--period 0` every release is at go, so the thread decodes ahead, yet its CPU time still slows the loop. |
 | Decoding each keyframe in the GPU loop on the CPU keeps the worst p95 within 0.05 s of pre-decoded frames (G30 P4, reported) | G30 | 0.11-0.76 s against 0.07 at 11-13 users: the inline decode's p99 is 31 ms; on a thread the tail matches. |
 | Capping the heavy user's process at 35% of the SMs costs 5-25% of the updates served with round-robin, and leaves the heavy user 2-5 updates/s against 4.5-5.5 (G31 P4) | G31 | 4.3% (15.1 against 15.8 /s); the heavy user got 5.1 /s under the cap and 5.8 under round-robin, all just outside in the cap's favour. |
+| A warm standby's median recovery is at most 1/10 of a cold restart's (G44 P3) | G44 | 1.303 against 1.2995 s (10.0x): detection 0.7 s and 0.2 s per user to prime again are paid by both arms; only setup and warm-up (11.4 s) are saved |
