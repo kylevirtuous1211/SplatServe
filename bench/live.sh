@@ -10,8 +10,12 @@ REPO=$PWD
 STREAMSPLAT=$(readlink -f third_party/StreamSplat)
 VIDEO=$(readlink -f third_party/data/kitti360/kitti360.mp4)
 mkdir -p outputs/live
+# SplatVisor's hibernation needs NVIDIA's cuda-checkpoint (github.com/NVIDIA/cuda-checkpoint, bin/x86_64_Linux):
+# CUDA_CHECKPOINT=/path/to/cuda-checkpoint bash bench/live.sh --hibernate-after 20
+EXTRA=()
+if [ -n "${CUDA_CHECKPOINT:-}" ]; then EXTRA=(-v "$(readlink -f "$CUDA_CHECKPOINT"):/usr/local/bin/cuda-checkpoint:ro"); fi
 exec docker run --rm --init --name "${NAME:-splatserve-live}" --gpus all --network host --ipc=host \
   --user "$(id -u):$(id -g)" -e HOME=/tmp -e TORCH_HOME=/torch_home -e HF_HUB_OFFLINE=1 -e PYTHONUNBUFFERED=1 \
   -v "$REPO:$REPO:ro" -v "$REPO/outputs:$REPO/outputs" -v "$STREAMSPLAT:$STREAMSPLAT:ro" \
-  -v "$HOME/.cache/torch:/torch_home:ro" -v "$VIDEO:$VIDEO:ro" -w "$REPO" \
+  -v "$HOME/.cache/torch:/torch_home:ro" -v "$VIDEO:$VIDEO:ro" "${EXTRA[@]}" -w "$REPO" \
   "${STREAMSPLAT_IMAGE:-streamsplat:5d686e9}" python -O bench/live_server.py --port "${PORT:-8765}" --video "$VIDEO" "$@"

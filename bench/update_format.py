@@ -60,6 +60,16 @@ def encode(pred_gs, slot, fmt, meta):
     return MAGIC + struct.pack("<I", len(header)) + header + payload.numpy().tobytes()
 
 
+def rewrite(message, **meta):
+    """The same SSU1 result with header keys replaced or added (SplatVisor: a restored snapshot's user)."""
+    length = struct.unpack_from("<I", message, 4)[0]
+    header = json.loads(bytes(message[8:8 + length]))
+    header.update(meta)
+    text = json.dumps(header, separators=(",", ":")).encode()
+    text += b" " * (-(8 + len(text)) % 8)
+    return MAGIC + struct.pack("<I", len(text)) + text + bytes(message[8 + length:])
+
+
 def decode(buffer):
     """(header dict, {field: float32 array}) from encode's bytes."""
     if buffer[:4] != MAGIC:

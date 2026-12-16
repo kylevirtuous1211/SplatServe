@@ -33,37 +33,65 @@ def ssu_header(data):
 
 
 async def user(index, args, frames, results):
+    """One headless browser. On {"event": "migrate"} (SplatVisor live migration) it reconnects to the new server with
+    the token, as user.html does, and records the gap between the last result before and the first after."""
     import websockets
     record = results[index] = {"admitted": None, "captures": 0, "results": [], "errors": [], "rejected": False}
     await asyncio.sleep(index * args.stagger)
-    try:
-        async with websockets.connect(args.url + "/user", max_size=None, origin="http://localhost:5173") as socket:
-            deadline = time.time() + args.duration
-            while time.time() < deadline:
-                try:
-                    message = await asyncio.wait_for(socket.recv(), timeout=max(0.1, deadline - time.time()))
-                except asyncio.TimeoutError:
-                    break
-                if isinstance(message, bytes):
-                    header = ssu_header(message)
-                    if header["user"] != record["admitted"]["rank"]:
-                        record["errors"].append(f"result for user {header['user']}")
-                    record["results"].append({"keyframe": header["keyframe"], "recv": time.time(), "bytes": len(message),
-                                              "server_end": header["server_end"], "release": header["release"]})
-                    await socket.send(json.dumps({"event": "shown", "keyframe": header["keyframe"]}))
-                    continue
-                event = json.loads(message)
-                if event["event"] == "admitted":
-                    record["admitted"] = event
-                elif event["event"] == "capture":
-                    record["captures"] += 1
-                    await socket.send(frames[(index * 7 + event["keyframe"]) % len(frames)])
-            await socket.close(args.close_code)
-    except websockets.exceptions.ConnectionClosed as closed:
-        if closed.rcvd and closed.rcvd.code == 4001:
-            record["rejected"] = True
-        else:
-            record["errors"].append(f"closed {closed.rcvd.code if closed.rcvd else None}")
+    deadline = record["t_connect"] = time.time()
+    deadline += args.duration
+    url, query = args.url, ""
+    while url is not None and time.time() < deadline:
+        target, url = url, None
+        try:
+            async with websockets.connect(target + "/user" + query, max_size=None, origin="http://localhost:5173") as socket:
+                while time.time() < deadline:
+                    try:
+                        message = await asyncio.wait_for(socket.recv(), timeout=max(0.1, deadline - time.time()))
+                    except asyncio.TimeoutError:
+                        break
+                    if isinstance(message, bytes):
+                        header = ssu_header(message)
+                        if header["user"] != record["admitted"]["rank"]:
+                            record["errors"].append(f"result for user {header['user']}")
+                        if "restored" in header:  # SplatVisor: a snapshot's picture, outside the keyframe order
+                            record.setdefault("restored", []).append(header["restored"])
+                            continue
+                        record["results"].append({"keyframe": header["keyframe"], "recv": time.time(),
+                                                  "bytes": len(message), "server_end": header["server_end"],
+                                                  "release": header["release"], "server": target})
+                        await socket.send(json.dumps({"event": "shown", "keyframe": header["keyframe"]}))
+                        continue
+                    event = json.loads(message)
+                    if event["event"] == "admitted":
+                        if record["admitted"] is not None and not event.get("migrated"):
+                            record["errors"].append("admitted twice")
+                        record["admitted"] = event
+                        record.setdefault("t_admitted", time.time())
+                        if event.get("migrated"):
+                            record["migrations"][-1]["admitted"] = time.time()
+                    elif event["event"] == "capture":
+                        record["captures"] += 1
+                        await socket.send(frames[(index * 7 + event["keyframe"]) % len(frames)])
+                    elif event["event"] == "migrate":
+                        last = record["results"][-1] if record["results"] else None
+                        record.setdefault("migrations", []).append(
+                            {"event": time.time(), "to": event["url"], "last_keyframe": last and last["keyframe"],
+                             "last_recv": last and last["recv"]})
+                        url, query = event["url"].rstrip("/"), f"?resume={event['token']}"
+                        break
+                await socket.close(1000 if url else args.close_code)
+        except websockets.exceptions.ConnectionClosed as closed:
+            if closed.rcvd and closed.rcvd.code == 4001:
+                record["rejected"] = True
+            elif closed.rcvd and closed.rcvd.code == 4003:  # SplatVisor: evicted by the operator
+                record["evicted"] = True
+            else:
+                record["errors"].append(f"closed {closed.rcvd.code if closed.rcvd else None}")
+    for migration in record.get("migrations", []):  # the first result from the new server
+        after = [r for r in record["results"] if r["recv"] > migration["event"]]
+        if after:
+            migration["first_keyframe"], migration["first_recv"] = after[0]["keyframe"], after[0]["recv"]
 
 
 async def control(args, events, stop):
@@ -127,6 +155,13 @@ def main():
         pick = lambda q: e2e[min(len(e2e) - 1, int(q * len(e2e)))] if e2e else float("nan")
         print(f"user {index} (rank {rank}): {record['captures']} captures, {len(keyframes)} results, "
               f"e2e p50 {pick(.5) * 1000:.0f} ms p95 {pick(.95) * 1000:.0f} ms")
+        for m in record.get("migrations", []):
+            if "first_recv" not in m:
+                problems.append(f"user {index}: no result after migrating to {m['to']}")
+                continue
+            print(f"  migrated to {m['to']}: keyframe {m['last_keyframe']} -> {m['first_keyframe']}, "
+                  f"{(m['first_recv'] - m['last_recv']) * 1000:.0f} ms between results "
+                  f"(reconnected {(m.get('admitted', float('nan')) - m['event']) * 1000:.0f} ms after the event)")
     print("control events:", json.dumps(kinds, sort_keys=True))
     for problem in problems:
         print("PROBLEM:", problem)

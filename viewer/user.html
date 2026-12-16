@@ -57,11 +57,19 @@
         <div class="card-body">
           <div class="kv">
             <span>使用者編號</span><span id="s-rank">–</span>
+            <span>工作階段</span><span id="s-state">–</span>
             <span>每幾秒一張</span><span id="s-period">–</span>
             <span>預期畫質</span><span id="s-quality">–</span>
             <span>已上傳</span><span id="s-sent">0</span>
             <span>已畫出</span><span id="s-shown">0</span>
             <span>套用一包</span><span id="s-apply">–</span>
+          </div>
+          <div class="note" id="state-note" hidden></div>
+          <div class="section-head"><span class="t">規格</span><span class="c">S / M / L：每 2 / 1 / 0.5 秒一張</span></div>
+          <div class="seg" id="profile" role="group" aria-label="規格">
+            <button data-p="S" title="每 2 秒一張，畫質較低，GPU 用得少">S</button>
+            <button data-p="M" title="每秒一張（預設）">M</button>
+            <button data-p="L" title="每 0.5 秒一張，畫質較高，GPU 用兩倍">L</button>
           </div>
           <div class="section-head"><span class="t">拍照到畫出</span><span class="c">近 60 張 · 刻度 0–500 ms</span></div>
           <div id="e2e-spark"></div>
