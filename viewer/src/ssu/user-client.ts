@@ -10,9 +10,12 @@
 // URL parameters: server=ws://localhost:8765 (the fake server, ssu/fake-server.mjs, or the real one),
 // source=camera|pattern, connect=1 to connect on load, measure=<s> for G28's measurement (measure.ts),
 // weight=<n> for the live server's weighted sharing (#28, with --policy wfq --allow-weight),
-// profile=S|M|L for the session's SplatVisor profile (bench/live_server.py). Outside a measurement the page
+// profile=S|M|L for the session's SplatVisor profile (bench/live_server.py), game=1 to play the scan game (G50,
+// scan-game.ts; also the Game toggle before connecting). Outside a measurement the page
 // tells the server when it is hidden or shown ({"event":"idle"/"active"}), so the server can suspend it.
 import { sparkline, HISTORY } from './sparkline';
+import { parseHeader } from './ssu';
+import { ScanGame } from './scan-game';
 import type { SsuStats } from './ssu-apply';
 import { measureConfig, environment, clearStats, snapshotStats, banner, report, guardVisibility, INTERRUPTED_TEXT, viewerQuery } from './measure';
 
@@ -251,11 +254,55 @@ function toViewer(buffer: ArrayBuffer) {
 }
 
 function clearViewer() {
+    resetScan();
     viewerReady = false;
     waiting = null;
     viewer.classList.remove('ready');
     viewer.contentWindow!.location.reload();
 }
+
+// ------------------------------------------------------------------------------------------------
+// The scan game (G50): chosen before connecting; the meter and the wave follow the updates the viewer shows
+// ------------------------------------------------------------------------------------------------
+let playing = params.get('game') === '1';
+const scan = new ScanGame();
+const scanTokens = new Map<number, [number, number]>();   // keyframe -> [tokens, max_tokens] of a received update
+
+function showGame() {
+    $('game').setAttribute('aria-pressed', String(playing));
+    $('scan-k').hidden = $('scan-v').hidden = !playing;
+}
+
+function resetScan() {
+    scan.reset();
+    scanTokens.clear();
+    ($('scan-meter') as HTMLMeterElement).value = 0;
+    $('scan-pct').textContent = '0%';
+}
+
+function noteScan(buffer: ArrayBuffer) {
+    const h = parseHeader(buffer);
+    if (typeof h.tokens === 'number' && typeof h.max_tokens === 'number' && typeof h.keyframe === 'number')
+        scanTokens.set(h.keyframe, [h.tokens, h.max_tokens]);
+}
+
+function scanShown(keyframe: number) {
+    const t = scanTokens.get(keyframe);
+    if (!t) return;
+    for (const k of scanTokens.keys()) if (k <= keyframe) scanTokens.delete(k);
+    const [tokens, max] = t;
+    const fire = scan.shown(tokens, max);
+    ($('scan-meter') as HTMLMeterElement).value = tokens / max;
+    $('scan-pct').textContent = `${Math.round((100 * tokens) / max)}%${scan.fired ? ' · nothing new' : ''}`;
+    if (!fire) return;
+    const wave = $('wave');
+    wave.hidden = false;
+    wave.addEventListener('animationend', () => { wave.hidden = true; }, { once: true });
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ event: 'wave', keyframe }));
+}
+
+$('game').onclick = () => { if (!ws) { playing = !playing; showGame(); } };
+showGame();
 
 // ------------------------------------------------------------------------------------------------
 // Connection to the server
@@ -322,9 +369,15 @@ function connect(resume?: string) {
     ws = socket;
     socket.binaryType = 'arraybuffer';
     $('connect').textContent = 'Disconnect';
+    ($('game') as HTMLButtonElement).disabled = true;
 
     socket.onmessage = async (e) => {
-        if (e.data instanceof ArrayBuffer) { if (!clearing) toViewer(e.data); return; }
+        if (e.data instanceof ArrayBuffer) {
+            if (clearing) return;
+            if (playing) noteScan(e.data);
+            toViewer(e.data);
+            return;
+        }
         const m = JSON.parse(e.data);
         if (m.event === 'migrate') {   // SplatVisor live migration: follow the session to its new server
             server = String(m.url).replace(/\/$/, '');
@@ -373,6 +426,7 @@ function connect(resume?: string) {
             old?.close(1000);
         }
         $('connect').textContent = 'Connect';
+        ($('game') as HTMLButtonElement).disabled = false;
         // the server may not be up yet; a refusal (4001 full, 4002 bad weight) would only repeat
         if (MEASURE && phase !== 'done' && e.code !== 4001 && e.code !== 4002) setTimeout(connect, 2000);
     };
@@ -401,6 +455,7 @@ window.addEventListener('message', (e: MessageEvent) => {
         viewer.classList.add('ready');
         if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ event: 'shown', keyframe: m.keyframe }));
         $('s-shown').textContent = String(++shownCount);
+        if (playing) scanShown(m.keyframe);
         if (MEASURE && phase === 'idle') startWarmup();
         $('m-kf').textContent = String(m.keyframe);
         $('s-apply').textContent = `${m.applyMs.toFixed(1)} ms`;
