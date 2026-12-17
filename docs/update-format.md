@@ -57,6 +57,7 @@ The header has `"kind": "static"` and no `anchors`, plus:
 - `sh_degree`: the spherical-harmonics degree `d` (1 for S2Tok), so each Gaussian has `K = (d + 1)^2` coefficients per colour channel.
 - `capacity`: the most Gaussians this stream can ever send (S2Tok: Gaussians per token times its scene-token limit, 128,000 by default); `count <= capacity`.
 - `center`, `radius`: the median position and the 90th-percentile distance from it, for the viewer's camera.
+- `tokens`, `max_tokens`: how many tokens the user's scene memory holds and its limit; the user page's scan game (G50) shows `tokens / max_tokens`.
 
 | Field | Shape | Content |
 |---|---|---|
