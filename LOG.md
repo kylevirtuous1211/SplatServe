@@ -3199,6 +3199,59 @@ It settles G45b's open scope: 5 users holds with every memory full.
 
 ---
 
+## G49 - S2Tok's own Gaussians give a keyframe's camera direction within 2.2 degrees (median) on bonsai but 13.0 on stump, against a registered 10, and the extra decode they need costs 42-45 ms per update against 30, so the camera-based coverage game was not built
+
+**Question.**
+Can S2Tok's own output give each keyframe's camera centre, well enough for a coverage game that credits a cell seen from two directions, and at what cost to the live server?
+S2Tok outputs no pose and the phone sends none.
+
+**Setup.**
+- Lane: exploratory, for a demo feature; registered in plan mode on 2026-12-17 (the coverage game, opt-in per user), the hypotheses fixed in the runner's header before any run.
+- Runs 2026-12-17 07:19-07:21Z on this machine's RTX 6000 Ada, driver 595.112.07, commit d0196e9 (clean); offline in the s2tok-live image, with the demo server stopped.
+- Method (`bench/coverage.py`): after each `step()`, the keyframe's 576 patches are decoded once more from the encoding `step()` computed (the scene it returns is untouched); each patch's 3D point is the opacity-weighted geometric median of its 32 Gaussians (S2Tok's `token_centroids`); a DLT, Hartley-normalised and reweighted by reprojection error, gives the camera centre with no focal length.
+  A synthetic self-check recovers a known camera to 1e-3, and to 0.1 with a tenth of the points moved off their rays.
+- Data: Mip-NeRF 360 stump (125 photos) and bonsai (292), every photo in name order, as the live server receives them (the client's 16:9 crop, 448x252, bf16).
+- Metric: the centres aligned to COLMAP's (`poses_bounds.npy`) by one similarity per scene; the angle between the direction from the scene's centre (the last update's median Gaussian, mapped the same way) to the camera and COLMAP's.
+- Null: every camera at COLMAP's first centre.
+- Bug check: the first photo's centre within 10% of its median depth of the origin, since S2Tok's world frame is the first camera's.
+- Contamination: only the run's own process on the GPU (one per scene, in turn); the CPUs 9.4% busy.
+
+**Pre-registered hypotheses.**
+- H1: angle at most 10 degrees at the median and 20 at the 90th percentile, on both scenes; refuted otherwise, and then the game is not built and the user chooses a pose-free variant or none.
+- H2: the extra decode and the DLT cost at most 30 ms per update at a full memory (stump); at 5 users the loop is 84% busy (G48), about 32 ms a second per user left.
+- H3 (capacity with every user playing) and H4 (a stump replay fires the game) were to follow the server and page code, which H1's refutation stopped.
+
+**Command.**
+```
+bash experiments/coverage-game/run_G49_coverage-game.sh pose      # then metrics
+bash experiments/coverage-game/run_G49_coverage-game.sh metrics   # outputs/coverage-game/G49/metrics.json
+```
+
+**Results.**
+
+| Scene | Photos | Angle p50 | Angle p90 | Null p50 / p90 | First centre from origin | Centre error / camera spread | Step p50 | Extra p50 at a full memory |
+|---|---|---|---|---|---|---|---|---|
+| stump | 125 | 13.0 deg | 25.2 deg | 87.2 / 147.5 deg | 2.6% of depth | 0.35 | 158 ms | 42.3 ms (104 photos) |
+| bonsai | 292 | 2.2 deg | 4.1 deg | 33.4 / 53.0 deg | 8.1% of depth | 0.12 | 150 ms | 45.3 ms (127 photos) |
+
+- The bug check holds on both scenes.
+- H1 is refuted by stump; bonsai passes with room to spare.
+  On stump the median is 10.7 degrees (p90 17.6) before its memory fills at photo 22 and 13.2 (p90 28.6) after, with five photos at 41-69 degrees; bonsai stays near 2 degrees throughout (2.0 before, 2.5 after, worst 9.9).
+- H2 is refuted: the extra decode costs 42-45 ms at a full memory, as its decoder runs over the memory's 4000 tokens and all 576 patches.
+
+**What it means.**
+- S2Tok's Gaussians do carry the camera: every direction beats the null by far, and on bonsai, a compact indoor scene, it is within a few degrees of COLMAP.
+  On stump, an outdoor scene with grass and far background, the error is near the game's 30-degree coverage rule at the 90th percentile, so standing still could score from the error alone.
+  Which property of the scene matters was not tested; two scenes do not separate indoor from outdoor.
+- At 42-45 ms per update, 5 users who all play would need about 5 x (170 + 43) ms, more than a second, so the camera costs about one user of capacity; not measured.
+- The game goes on without a camera (the user's choice): a pose-free variant, registered separately.
+
+**Overturns.** Nothing earlier; H1 and H2 are added to the index of refuted claims.
+
+**Files.** `bench/coverage.py`, `experiments/coverage-game/run_G49_coverage-game.sh`, `experiments/coverage-game/g49.py`; raw outputs under `outputs/coverage-game/G49/` (untracked).
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
@@ -3246,3 +3299,5 @@ It settles G45b's open scope: 5 users holds with every memory full.
 | A trimmed StreamVGGT cache, once full, runs within 10% of the untrimmed fit at frame W + 2 (G37 P4) | G37 | 6 of 10 runs within; W = 4 at +13.4% and +11.0%, W = 9 r1 at -13.4%, W = 16 r1 at -12.0%; none beyond 25%. t(W) excludes the trim by definition; the trim costs 1.06-12.56 ms, 1.3-6.0% of t(W). |
 | At 518x294, t(W) = a + b (W + 2) with a in 50-130 ms (G37 P5) | G37 | a = 49.8 ms from the two repeats' mean, 0.2 ms below; by repeat 46.9 ms in the quiet r2 (3.1 ms below) and 52.8 ms in r1, which includes the CPU-loaded `w4-294_r1`. b = 2.32-2.47 ms per frame and c(W), to the byte, held. |
 | The untrimmed StreamVGGT run at 518x392, the authors' setting, reaches frame 200 at about 31 GB allocated, within the 48 GB card (plan `misty-painting-summit`, memory bound) | G37 | Both repeats ran out of memory at frame 192: 30.96 GB allocated at frame 191 (about 32 GB at frame 200 by extrapolation) and 50.17 GB reserved; why the reserve grew that far was not tested. |
+| S2Tok's own Gaussians give each keyframe's camera direction within 10 degrees at the median and 20 at the 90th percentile on stump and bonsai (G49 H1) | G49 | Bonsai 2.2 / 4.1 degrees; stump 13.0 / 25.2, worse once its memory is full (13.2 / 28.6). The camera-based coverage game was not built. |
+| The extra decode of a keyframe's 576 patches and the DLT cost at most 30 ms per update at a full memory (G49 H2) | G49 | 42.3 ms on stump, 45.3 ms on bonsai (p50 at a full memory). |
