@@ -3312,6 +3312,68 @@ bash experiments/coverage-game/run_G50_scan-game.sh metrics    # outputs/coverag
 
 ---
 
+## G51 - Charging every S2Tok user a full scene's update (157 ms) at admission admits 5 of 10 users who join within 2.25 s, and all 5 meet the SLO (worst p95 0.29 s, nothing dropped); the server's measured estimate, 62 ms while the scenes are empty, admits all 10 and all 10 miss it (p95 1.15 s, 717-728 keyframes dropped), the same in both repeats
+
+**Question.**
+Does charging each joining user the update cost of a full scene, instead of the server's measured estimate, stop the over-admission G46 found?
+G46: the server charged every user one estimate, about 60 ms while the scenes were empty, admitted 10 users who would each cost about 157 ms once their scenes filled (G45b), and all 10 missed the SLO.
+This is admission control with a reservation, as a hypervisor admits a VM on its reserved size rather than on what it uses at boot.
+
+**Setup.**
+- Lane: the report's main table; registered in plan mode on 2026-12-17 (the allocation plan's first experiment), the hypotheses fixed in the runner's header before any run.
+- `bench/live_server.py --service-floor <s>`: admission charges every session max(the measured estimate, the floor); 0, the default, is the server as before.
+  Only `load()` and `fits()` use it, so joins, resumes, profile changes and incoming migrations all see the same price.
+- Step 0, no GPU: `probes/admission_floor_check.py` calls `Server.fits` as a join does (floor 0 admits 10, floor 0.157 admits 5, an estimate of 0.2 s above the floor admits 4): passed.
+  G46's event logs replayed: the loop is busy 0.82 at 20-30 s after the first admission, 0.89 at 30-40 s and 0.96-1.0 from 40 s; the first keyframe is dropped at 61.2 s; the ten memories fill at 122-177 s.
+- G46's setup (`bench/live_lib.sh`, a fresh server per run, the server's own admission at margin 0.89, 10 users joining 0.25 s apart, 180 s each), on stump as G48: it fills at about update 20, so the admitted users run at the full cost.
+- Arms, one factor apart: `ewma` (no floor) and `floor` (`--service-floor 0.157`, G45b step 1's full-scene update alone); repeat 1 ran `ewma` then `floor`, repeat 2 `floor` then `ewma`.
+- Runs 2026-12-17 13:29-13:45Z on this machine's RTX 6000 Ada, driver 595.112.07; `ewma` r1 at c8f2f51, the other three at 82ae755, all clean.
+  Between the two commits `bench/live_server.py` and `bench/live_lib.sh` are unchanged; they add G52's and G53's runners and harness arms and `probes/live_client.py --last-weight`, off unless given.
+- Checks, all passed: each run's `meta.json` carries its arm's server arguments; the `floor` servers logged "charged 157.0 ms, admits about 5", the `ewma` servers 62.1 and 62.8 ms (about 14); only the server on the GPU and the CPUs 3.3-4.8% busy; no run was redone.
+
+**Pre-registered hypotheses.**
+- H1 `floor`: in both repeats exactly 5 users are admitted, every admitted user's e2e p95 is at most 1 s and no keyframe is dropped; refuted if either repeat admits other than 5, an admitted user's p95 exceeds 1 s, or a keyframe is dropped.
+- H2 `ewma` (the control reproduces G46 on stump): in both repeats all 10 are admitted and every one misses the SLO; refuted if either repeat admits fewer than 10 or has an admitted user meeting the SLO.
+
+**Command.**
+```
+bash experiments/capacity/run_G51_s2tok-reserve.sh            # resumable; the GPU must be free
+bash experiments/capacity/run_G51_s2tok-reserve.sh metrics    # outputs/capacity/G51/metrics.json, with G46's timeline
+```
+
+**Results.**
+
+| | `ewma` r1 | `ewma` r2 | `floor` r1 | `floor` r2 |
+|---|---|---|---|---|
+| admitted of 10 offered | 10 | 10 | 5 | 5 |
+| admitted users missing the SLO | 10 | 10 | 0 | 0 |
+| results per admitted user, of 177-178 | 106-107 | 105-106 | 178-179 | 178-179 |
+| worst e2e p95 | 1.151 s | 1.155 s | 0.287 s | 0.288 s |
+| median user's e2e p50 | 0.637 s | 0.644 s | 0.202 s | 0.205 s |
+| keyframes dropped | 717 | 728 | 0 | 0 |
+| updates per second | 5.92 | 5.85 | 4.99 | 4.99 |
+| update p50 / p95 | 175 / 179 ms | 177 / 180 ms | 173 / 178 ms | 173 / 178 ms |
+| loop busy, whole run | 0.99 | 0.99 | 0.82 | 0.83 |
+| egress | 67.0 Mbit/s | 66.8 Mbit/s | 55.6 Mbit/s | 55.5 Mbit/s |
+| power | 282 W | 283 W | 256 W | 256 W |
+
+- H1 holds in both repeats: the floor admits 5, refuses the sixth to the tenth at the door, and the 5 run as G48's 5 users at a full memory did (worst p95 281-284 ms there, 287-288 ms here).
+- H2 holds in both repeats: the measured estimate admits all 10; on stump the overload comes sooner than on G46's bonsai, and each user gets only 105-107 of its 177-178 keyframes answered (G46: 138 of 178).
+- The cost, by arithmetic and not run: the floor charges 157 ms on every scene, so on a scene whose memory never fills it refuses users who would fit; on counter (144 ms alone, capacity 6 in G45b step 1) it admits 5.
+
+**What it means.**
+- With S2Tok, admission has to charge what a user will cost once its scene is full, not what it costs at join: by G46's timeline the loop is already busy 0.89 at 30-40 s, half a minute before the first drop and 1.5-2 minutes before the memories fill, so re-pricing when the scenes fill comes too late.
+- One constant, the full-scene update alone, is enough on this card and model: it is a reservation, the hypervisor's answer to a tenant whose use grows to a known bound.
+- It adds no capacity (5, as G48); it turns "10 users all failing" into "5 users all served and 5 told at the door".
+- The constant is this card's and this cap's; another GPU or `--scene-tokens` needs its own full-scene number (G52 runs the cap at 2000).
+
+**Overturns.** Nothing refuted.
+It completes G46: G19's admission rule holds for S2Tok when the price is the full-scene cost.
+
+**Files.** `bench/live_server.py` (`--service-floor`), `bench/live_lib.sh` (`SERVER_ARGS`), `probes/admission_floor_check.py`, `experiments/capacity/run_G51_s2tok-reserve.sh`; raw outputs under `outputs/capacity/G51/` (untracked).
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
