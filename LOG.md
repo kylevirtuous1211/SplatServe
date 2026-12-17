@@ -3327,7 +3327,8 @@ This is admission control with a reservation, as a hypervisor admits a VM on its
   G46's event logs replayed: the loop is busy 0.82 at 20-30 s after the first admission, 0.89 at 30-40 s and 0.96-1.0 from 40 s; the first keyframe is dropped at 61.2 s; the ten memories fill at 122-177 s.
 - G46's setup (`bench/live_lib.sh`, a fresh server per run, the server's own admission at margin 0.89, 10 users joining 0.25 s apart, 180 s each), on stump as G48: it fills at about update 20, so the admitted users run at the full cost.
 - Arms, one factor apart: `ewma` (no floor) and `floor` (`--service-floor 0.157`, G45b step 1's full-scene update alone); repeat 1 ran `ewma` then `floor`, repeat 2 `floor` then `ewma`.
-- Runs 2026-12-17 13:29-13:45Z on this machine's RTX 6000 Ada, driver 595.112.07; `ewma` r1 at c8f2f51, the other three at 82ae755, all clean.
+- Runs 2026-12-17 13:29-13:45Z on this machine's RTX 6000 Ada, driver 595.112.07; `ewma` r1 at 105af96, the other three at 67c335b, all clean.
+  Before the branch was pushed its commit messages were rewritten to drop a trailer, so the runs' `meta.json` name the pre-rewrite commits; each has the same tree as the commit named here (c8f2f51 is 105af96, 82ae755 is 67c335b, 891963a is 96c3e3b).
   Between the two commits `bench/live_server.py` and `bench/live_lib.sh` are unchanged; they add G52's and G53's runners and harness arms and `probes/live_client.py --last-weight`, off unless given.
 - Checks, all passed: each run's `meta.json` carries its arm's server arguments; the `floor` servers logged "charged 157.0 ms, admits about 5", the `ewma` servers 62.1 and 62.8 ms (about 14); only the server on the GPU and the CPUs 3.3-4.8% busy; no run was redone.
 
@@ -3387,7 +3388,7 @@ In virtualization terms the cap is the size of each tenant's slice, like a vGPU 
 - Arms: S2Tok in bf16 with `max_scene_tokens` 2000 (`S-bf16-2k`) and 1000 (`S-bf16-1k`), one run per scene and cap (the outputs are deterministic).
   The control is G43's `S-bf16` per scene (cap 4000), not rerun.
 - Bug check, passed: `S-bf16` on stump, rerun first, scores 18.1716 dB, identical to G43's to every printed digit.
-- Runs 2026-12-17 14:00-14:15Z on this machine's RTX 6000 Ada, driver 595.112.07, commit 891963a (clean), images `s2tok:96e8f58` and `recosplat:2aed81e`; every run uncontaminated (no other process on the GPU, 1-minute load 0.4-1.7), none redone.
+- Runs 2026-12-17 14:00-14:15Z on this machine's RTX 6000 Ada, driver 595.112.07, commit 96c3e3b (clean; `meta.json` says 891963a, the same tree before a commit-message rewrite, as in G51), images `s2tok:96e8f58` and `recosplat:2aed81e`; every run uncontaminated (no other process on the GPU, 1-minute load 0.4-1.7), none redone.
 - Gate: if the cap 2000 loses more than 1 dB on any scene against G43's `S-bf16`, G52 stops after step 0 and reports the quality cost only.
   Had it passed: G48's capacity protocol at `--scene-tokens 2000`, H1 capacity >= 7 (prediction 8 +- 1).
 
@@ -3441,7 +3442,7 @@ The mechanism is G32's stride scheduling (`--policy wfq`), the idea of cgroup's 
 - G48's setup at N = 6 (`bench/live_lib.sh`: a fresh server per run, admission off with margin 100, 6 users 0.25 s apart on stump, 180 s each).
   `probes/live_client.py --last-weight 0.25` makes the last user join with `/user?weight=0.25` in both arms; the server counts it only under `--policy wfq --allow-weight`.
 - Arms: `rr` (`--policy rr`, G48's setting) and `wfq` (`--policy wfq --allow-weight`); repeat 1 ran `rr` then `wfq`, repeat 2 `wfq` then `rr`.
-- Runs 2026-12-17 13:45-14:00Z on this machine's RTX 6000 Ada, driver 595.112.07; `rr` r1 at 82ae755, the other three at 891963a (it adds only G51's LOG entry), all clean.
+- Runs 2026-12-17 13:45-14:00Z on this machine's RTX 6000 Ada, driver 595.112.07; `rr` r1 at 67c335b, the other three at 96c3e3b (it adds only G51's LOG entry), all clean; `meta.json` names them by their pre-rewrite hashes, as G51 explains.
 - Checks, all passed: each server log names its arm's policy; in the `wfq` runs the admitted events give rank 5 weight 0.25 and the others 1; only the server on the GPU and the CPUs 3.8-3.9% busy; no run was redone.
 
 **Pre-registered hypothesis.**
