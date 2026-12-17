@@ -1,4 +1,5 @@
 """G42 and G43: S2Tok and ReCoSplat on a stream of Mip-NeRF 360 photos (experiments/stateful-recon/run_G43_whole-scene-step0.sh).
+G52 adds S2Tok in bf16 with its scene memory capped at 2000 and 1000 tokens (experiments/capacity/run_G52_s2tok-token-cap.sh).
   look-check <look dir>                              stage A: both .ply exist, are non-empty and finite
   check-s2tok <scene> <checks dir> <weights dir>     bug checks 2, 3 and 6 for S2Tok (its image)
   check-recosplat <scene> <checks dir> <weights dir> bug checks 2-6 for ReCoSplat (its image)
@@ -28,6 +29,8 @@ ARMS = {
     "S-fp32": {"model": "s2tok", "precision": "fp32", "tf32": True, "cap": 4000},
     "S-bf16": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000},
     "S-bf16-16k": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 16000},
+    "S-bf16-2k": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 2000},
+    "S-bf16-1k": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 1000},
     "S-repro": {"model": "s2tok", "precision": "fp32", "tf32": False, "cap": 4000, "repro": True},
     "R8": {"model": "recosplat", "chunk": 8},
     "R4": {"model": "recosplat", "chunk": 4},
