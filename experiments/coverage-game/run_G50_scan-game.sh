@@ -23,7 +23,7 @@
 #   H2 standing still, the memory grows by under 2% of the first photo's tokens over 60 photos, and the rule does not
 #      fire. Refuted: the meter does not follow the player's movement, and the game stops for the user's decision.
 #
-# Usage: bash experiments/coverage-game/run_G50_scan-game.sh replay|still|unseen|metrics
+# Usage: bash experiments/coverage-game/run_G50_scan-game.sh replay|still|unseen|browser|metrics
 set -u
 cd "$(dirname "$0")/../.."
 PY=python3
@@ -31,6 +31,10 @@ OUT=${G50_OUT:-outputs/coverage-game/G50}
 DATA=$(realpath -m "${MIPNERF360:-$HOME/datasets/mipnerf360/360_v2}")
 CLIP=$(readlink -f third_party/data/kitti360/kitti360.mp4)
 IMAGE=${S2TOK_LIVE_IMAGE:-s2tok-live:96e8f58}
+PORT=${G50_PORT:-8793}
+CDP=${G50_CDP:-9343}
+DURATION=${G50_DURATION:-120}
+CHROME=${CHROME:-$(ls -d "$HOME"/.cache/ms-playwright/chromium-*/chrome-linux64/chrome 2>/dev/null | tail -1)}
 SRC=$(readlink -m third_party/S2Tok)
 WEIGHTS=$(readlink -m third_party/weights/s2tok/s2tok_252.pt)
 source bench/live_lib.sh
@@ -53,6 +57,31 @@ case "${1:-}" in
   unseen)
     wait_free
     gpu_walk "$CLIP" "$OUT/unseen/kitti360" || exit 1 ;;
+  browser)
+    run=$OUT/browser
+    [ -x "$CHROME" ] || { echo "no Chromium at $CHROME"; exit 1; }
+    [ -e "$run" ] && { echo "$run exists; move it away to run again"; exit 1; }
+    mkdir -p "$run"
+    in_image "$IMAGE" python -B experiments/coverage-game/g50.py clip "$DATA/garden/images_4" "$run/garden-512x288-1fps.y4m" || exit 1
+    (cd viewer && ./node_modules/.bin/vite build --outDir "$PWD/../$run/viewer" --emptyOutDir) > "$run/viewer-build.log" 2>&1 \
+      || { echo "the viewer did not build: $run/viewer-build.log"; exit 1; }
+    wait_free
+    NAME=g50-$$
+    MODEL=s2tok PORT=$PORT NAME=$NAME bash bench/live.sh --static "$run/viewer" --log "$PWD/$run/events.jsonl" > "$run/server.log" 2>&1 &
+    for _ in $(seq 1 150); do grep -q "SplatServe on" "$run/server.log" && break; sleep 2; done
+    grep -q "SplatServe on" "$run/server.log" || { docker stop "$NAME" > /dev/null 2>&1; echo "the server did not start"; exit 1; }
+    PROFILE=$(mktemp -d)
+    env -u DISPLAY "$CHROME" --headless=new --no-sandbox --remote-debugging-port="$CDP" --user-data-dir="$PROFILE" \
+      --enable-unsafe-webgpu --enable-features=Vulkan --use-angle=vulkan --disable-vulkan-surface --ignore-gpu-blocklist \
+      --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --use-file-for-fake-video-capture="$PWD/$run/garden-512x288-1fps.y4m" \
+      --no-first-run --window-size=1440,900 about:blank > "$run/chrome.log" 2>&1 &
+    CHROME_PID=$!
+    trap 'kill $CHROME_PID 2>/dev/null; docker stop "$NAME" > /dev/null 2>&1; rm -rf "$PROFILE"' EXIT
+    for _ in $(seq 1 30); do curl -s "http://127.0.0.1:$CDP/json/version" > /dev/null && break; sleep 1; done
+    node experiments/coverage-game/g50_browser.mjs "$CDP" "http://127.0.0.1:$PORT/user.html?server=ws://127.0.0.1:$PORT&connect=1&game=1" \
+      "$DURATION" "$run" || { echo "the browser session failed"; exit 1; }
+    grep -q Traceback "$run/server.log" && { echo "traceback in the server log: a bug"; exit 3; }
+    "$PY" -B experiments/coverage-game/g50.py metrics "$OUT" ;;
   metrics) "$PY" -B experiments/coverage-game/g50.py metrics "$OUT" ;;
-  *) echo "usage: $0 replay|still|unseen|metrics"; exit 2 ;;
+  *) echo "usage: $0 replay|still|unseen|browser|metrics"; exit 2 ;;
 esac

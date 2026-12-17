@@ -4,7 +4,9 @@
   python g50.py walk <photos|video> <out> <weights> [--repeat N]
                                                        (s2tok-live image, GPU) the photos, or the first photo N times,
                                                        through S2Tok as the live server receives them; tokens per step
-  python g50.py metrics <out>                          -> metrics.json
+  python g50.py clip <photos> <out.y4m>                (s2tok-live image) the photos as the client sends them, one a
+                                                       second, as a fake camera for the headless browser
+  python g50.py metrics <out>                          -> metrics.json (and the browser part from its event log)
 """
 import json, sys
 from pathlib import Path
@@ -58,6 +60,37 @@ def walk(source, out, weights, repeat=0):
     print(f"{out}: {len(tokens)} steps, tokens {tokens[0]} -> {tokens[-1]}, fires at {fires(tokens)}")
 
 
+def clip(photos, out):
+    import io
+    from PIL import Image
+    sys.path.insert(0, str(ROOT / "probes"))
+    from live_client import frames_of
+    with open(out, "wb") as f:
+        f.write(b"YUV4MPEG2 W512 H288 F1:1 Ip A1:1 C420jpeg\n")
+        for jpeg in frames_of(photos, 0):
+            y, cb, cr = Image.open(io.BytesIO(jpeg)).convert("YCbCr").split()
+            f.write(b"FRAME\n" + y.tobytes() + cb.resize((256, 144), Image.BOX).tobytes()
+                    + cr.resize((256, 144), Image.BOX).tobytes())
+
+
+def browser(run):
+    """The page's wave against the rule replayed on the updates the page showed, from the server's event log."""
+    events = [json.loads(line) for line in (run / "events.jsonl").read_text().splitlines()]
+    tokens = {e["keyframe"]: e["state_bytes"] // TOKEN_BYTES for e in events if e["event"] == "update"}
+    shown = [e for e in events if e["event"] == "shown" and e["keyframe"] in tokens]
+    waves = [e for e in events if e["event"] == "wave"]
+    i = fires([tokens[e["keyframe"]] for e in shown])
+    page = json.loads((run / "browser.json").read_text())
+    wave_e2e = next((e["e2e"] for e in shown if waves and e["keyframe"] == waves[0]["keyframe"]), None)
+    return {"updates": len(tokens), "shown": len(shown), "waves": [w["keyframe"] for w in waves],
+            "rule_keyframe": None if i is None else shown[i]["keyframe"],
+            "wave_s_after_first_shown": waves[0]["t"] - shown[0]["t"] if waves and shown else None,
+            "wave_update_e2e_s": wave_e2e, "tokens_at_wave": tokens.get(waves[0]["keyframe"]) if waves else None,
+            "page_errors": len(page["errors"]), "page_meter_end": page["samples"][-1]["pct"],
+            "page_saw_wave": any(s["wave"] for s in page["samples"]),
+            "game_pressed": page["samples"][-1]["game"] == "true"}
+
+
 def metrics(out):
     out = Path(out)
     walks = json.loads((out / "replay.json").read_text())
@@ -71,6 +104,13 @@ def metrics(out):
         t = json.loads(run.read_text())["tokens"]
         i = fires(t)
         result["unseen"][run.parent.name] = {"steps": len(t), "tokens": t, "fire_step": None if i is None else i + 1}
+    if (out / "browser" / "events.jsonl").exists():
+        result["browser"] = browser(out / "browser")
+        b = result["browser"]
+        print(f"browser: {b['shown']} of {b['updates']} updates shown, wave at keyframe {b['waves']} "
+              f"(the rule on the shown updates: {b['rule_keyframe']}), {b['wave_s_after_first_shown']} s after the first, "
+              f"its update's capture to display {b['wave_update_e2e_s']} s, page meter at the end {b['page_meter_end']}, "
+              f"page errors {b['page_errors']}")
     result["H1_holds"] = all(v["fire_update"] is not None and v["fire_s"] <= 180 for v in result["replay"].values())
     result["H2_holds"] = bool(result["still"]) and all(v["growth"] < STILL_MAX and v["fire_step"] is None
                                                       for v in result["still"].values())
@@ -91,4 +131,4 @@ if __name__ == "__main__":
         repeat = int(args[args.index("--repeat") + 1]) if "--repeat" in args else 0
         walk(args[0], args[1], args[2], repeat)
     else:
-        {"replay": replay, "metrics": metrics}[cmd](*args)
+        {"replay": replay, "clip": clip, "metrics": metrics}[cmd](*args)
