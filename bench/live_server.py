@@ -5,6 +5,7 @@ this module puts the pieces those experiments kept behind one WebSocket port:
   G16/G22  OptD (feature cache, bf16, CUDA graphs, no host waits) with page-locked staging buffers;
   G23      --depth-model (vits by default: capacity 15 to 23 at the same mean DAVIS PSNR as vitl);
   G19      admission: a user is admitted only while (admitted + 1) / period <= margin x the measured update rate;
+           G51: --service-floor charges each user at least a given update time (S2Tok's full-scene cost);
            a keyframe still queued when its user's next one arrives is dropped (latest wins);
   G21/G32  the GPU loop takes users round-robin, or by weight (--policy wfq: stride scheduling);
   G29      each user's capture phase is chosen where the other users' phases are farthest away;
@@ -319,17 +320,22 @@ class Server:
                                            torch.cuda.memory_reserved())
 
     # ---- event loop side ----
+    def price(self):
+        """The update time admission charges every session: the measured estimate, or --service-floor if larger
+        (G51: S2Tok's update grows with its scene, so the estimate taken while scenes are small undercharges)."""
+        return max(self.service_estimate, self.args.service_floor)
+
     def load(self, extra=0.0):
         """The GPU share the running sessions take (paused, suspended and queued ones take none) and the incoming
         migrations reserve, plus `extra`."""
-        running = sum(self.service_estimate / user.period for user in self.users.values()
+        running = sum(self.price() / user.period for user in self.users.values()
                       if user.state in ("running", "migrating"))  # a migration that fails resumes here
-        incoming = sum(self.service_estimate / p["offer"]["period"] for p in self.pending.values() if p["running"])
+        incoming = sum(self.price() / p["offer"]["period"] for p in self.pending.values() if p["running"])
         return running + incoming + extra
 
     def fits(self, period, minus=0.0):
         """Whether one more running session at `period` keeps the load within --admission-margin (G19)."""
-        return self.load(self.service_estimate / period - minus) <= self.args.admission_margin
+        return self.load(self.price() / period - minus) <= self.args.admission_margin
 
     def quality(self, profile):
         """The dB shown to a user at `profile`: StreamSplat's (G24); None (not measured) for the point-map models."""
@@ -641,7 +647,7 @@ class Server:
 
     async def set_profile(self, user, profile):
         period = self.args.period * PROFILES[profile][0]
-        if user.state == "running" and not self.fits(period, minus=self.service_estimate / user.period):
+        if user.state == "running" and not self.fits(period, minus=self.price() / user.period):
             return "the GPU is full"
         smaller = period > user.period
         user.profile, user.period = profile, period
@@ -1079,8 +1085,8 @@ class Server:
         async with websockets.serve(self.handler, self.args.host, self.args.port, max_size=MAX_JPEG + 4096,
                                     compression=None, process_request=self.static, ping_interval=20, ping_timeout=60):
             print(f"{time.strftime('%H:%M:%S')} SplatServe on {self.args.host}:{self.args.port}: one update "
-                  f"{self.service_estimate * 1000:.1f} ms, admits about "
-                  f"{int(self.args.admission_margin / self.service_estimate * self.args.period)} users at "
+                  f"{self.service_estimate * 1000:.1f} ms, charged {self.price() * 1000:.1f} ms, admits about "
+                  f"{int(self.args.admission_margin / self.price() * self.args.period)} users at "
                   f"{self.args.period} s, model {self.args.model}, depth {self.args.depth_model}, policy "
                   f"{self.args.policy}", flush=True)
             await asyncio.Future()
@@ -1102,6 +1108,9 @@ def main():
     parser.add_argument("--weights", help="streamvggt, cut3r, s2tok: the weights (default under third_party/weights)")
     parser.add_argument("--depth-model", choices=["vitl", "vitb", "vits"], default="vits", help="streamsplat only")
     parser.add_argument("--admission-margin", type=float, default=0.89, help="G16's share of the measured rate")
+    parser.add_argument("--service-floor", type=float, default=0.0,
+                        help="seconds: the least update time admission charges each session (G51: a full scene's "
+                             "update for s2tok); 0 charges the measured estimate alone")
     parser.add_argument("--policy", choices=["rr", "wfq"], default="rr")
     parser.add_argument("--allow-weight", action="store_true",
                         help="with --policy wfq: take each user's weight from /user?weight=w; off, every user weighs 1")
