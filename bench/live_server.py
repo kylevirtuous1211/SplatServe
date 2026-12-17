@@ -39,7 +39,8 @@ SplatVisor: each user's session is managed like a small virtual machine of the G
   commands        list, pause, resume, suspend, profile, snapshot, restore, snapshots, evict; a user's own page may
                   send {"event": "idle"} / {"event": "active"} (page hidden / shown): with --auto-suspend (off by
                   default) an idle session is suspended and resumed when it comes back, unless the operator changed
-                  its state meanwhile.
+                  its state meanwhile. A page playing the scan game (G50) sends {"event": "wave", "keyframe": k}
+                  when it shows the wave, recorded in the event log.
   snapshots       a session's cached features and its last SSU1 result, saved under --snapshots; restoring one into
                   a session shows that result and continues streaming from that state.
   live migration  `migrate` moves a session to another server process (`to`, a ws:// URL on loopback or given with
@@ -525,6 +526,8 @@ class Server:
                         continue
                     if event.get("event") == "shown" and isinstance(event.get("keyframe"), int):
                         self.shown(user, event["keyframe"])
+                    elif event.get("event") == "wave" and isinstance(event.get("keyframe"), int):
+                        self.broadcast({"event": "wave", "rank": user.rank, "keyframe": event["keyframe"]})
                     elif event.get("event") in ("idle", "active"):
                         await self.user_idle(user, event["event"] == "idle")
                     elif event.get("event") == "reset":
