@@ -3252,6 +3252,66 @@ bash experiments/coverage-game/run_G49_coverage-game.sh metrics   # outputs/cove
 
 ---
 
+## G50 - A pose-free scan game on S2Tok's memory fill fires in all seven recorded walks (18-164 s) and, through the real page, at the update the rule predicts, 0.20 s after its capture; but standing still on stump grows the memory 12% against a registered 2%, and a forward drive stalls the meter at 24%
+
+**Question.**
+Does S2Tok's own scene-memory fill work as a pose-free scan meter: does it stay still when the player does, when does the game fire, and does the real page fire it as the rule says?
+G49 refuted the camera-based game; the user chose a pose-free variant.
+
+**Setup.**
+- Lane: exploratory, for a demo feature; registered in plan mode on 2026-12-17, the hypotheses fixed in the runner's header before any run.
+- The meter: `tokens / max_tokens`, which every S2Tok update's header now carries; the memory grows only by the patches S2Tok's admission head finds new, and never shrinks until Clear.
+- The rule (`g50.py fires`, the page's `scan-game.ts`): the wave plays once, until Clear, at the first shown update where the memory is full, or at least half full with the last 10 shown updates adding under 2% of its tokens.
+  The rule was chosen after seeing the seven walks' tokens at every 10th update (G45b's step 1 summary), so the replay below is a consistency check, not a test.
+- Opt-in: a Game toggle before Connect, or `user.html?game=1`; the server does not know who plays.
+- Runs 2026-12-17 on this machine's RTX 6000 Ada, driver 595.112.07: replay, still and unseen 07:40-07:42Z at commit 42d5e18; the browser walk 08:37-08:39Z at 2e8398b and again 08:41-08:43Z at 717e0d2 (a taller window so the screenshot shows the meter, and the wave's text in white); all clean, the GPU free of other processes before each part.
+- replay: G45b's seven single-user walks (Mip-NeRF 360, one photo a second, 179 updates each), tokens from their update events.
+- still: the first photo of stump and of bonsai sent 60 times through S2Tok offline, as the live server receives it (the client's 16:9 crop, 448x252, bf16).
+- unseen: the KITTI-360 clip the server ships for its warm-up (64 frames, a forward drive), the same way, with no hypothesis.
+- browser: G44b's protocol (a fresh live server, a headless Chromium on this GPU whose fake camera plays garden's photos at one a second, 120 s), with `game=1`; the page sampled every 250 ms, screenshots when the wave shows and at the end.
+
+**Pre-registered hypotheses.**
+- H1: the rule fires within 180 s in all seven recorded walks.
+- H2: standing still, the memory grows by under 2% of the first photo's tokens over 60 photos, and the rule does not fire; refuted, the game stops for the user's decision.
+
+**Command.**
+```
+bash experiments/coverage-game/run_G50_scan-game.sh replay     # then still, unseen, browser
+bash experiments/coverage-game/run_G50_scan-game.sh metrics    # outputs/coverage-game/G50/metrics.json
+```
+
+**Results.**
+
+| Walk | Fires at update | After | Memory then |
+|---|---|---|---|
+| bicycle | 19 | 18 s | full |
+| stump | 21 | 20 s | full |
+| garden | 41 | 40 s | 66% |
+| room | 70 | 69 s | 54% |
+| counter | 89 | 88 s | 74% |
+| kitchen | 126 | 125 s | 52% |
+| bonsai | 165 | 164 s | full |
+
+- H1 holds (a consistency check, as said).
+- H2 is refuted: standing still, bonsai's memory stays at 576 tokens, but stump's grows to 645 (+12.0%), all within the first 8 photos and none in the last 50; the meter moves 1.7 points, and the rule fires on neither.
+- unseen: the forward drive grows the memory from 576 to 974 tokens (24% of the limit), already 945 by the 17th frame; the rule does not fire. Whether S2Tok finds the street views alike or the clip's 448x336 frames, stretched to 16:9, matter was not separated.
+- browser: 119 of 119 updates shown in both runs; the page showed the wave once, at keyframe 39 and then 40, the keyframe the rule gives on the shown updates in each run, 37.9 and 38.9 s after the first result, with the memory 65-66% full; that update took 0.20 s from capture to display in both, and the event log holds the page's `wave` event.
+  Capture to display p50 0.19-0.20 s and p95 0.20-0.22 s; update p50 115-117 ms and 1.52-1.54 MB, as G44b's 115 ms and 1.5 MB on the same scene: the header's two integers cost nothing measurable.
+  No page errors. The view in the screenshots is black, as headless screenshots do not capture the WebGPU canvas; the page reported every update drawn.
+
+**What it means.**
+- The meter follows what S2Tok finds new, not the player's movement: standing still it can still rise a little once (stump), and showing new things it may not rise (the drive).
+  What the wave honestly says is "S2Tok has stopped finding new things in what you showed it", not "you scanned the room".
+- On slow walks around a scene, the kind the demo will see, it fires between 18 s and 164 s; on scenes whose memory fills fast (stump, bicycle) it fires at about 20 s whatever the player does next.
+- The page and the rule agree, and the wave shows at the same moment as its update, so the wave's display time is that update's capture-to-display latency.
+- Built anyway at the user's choice, with H2's refutation recorded here.
+
+**Overturns.** Nothing earlier; H2 is added to the index of refuted claims.
+
+**Files.** `experiments/coverage-game/run_G50_scan-game.sh`, `g50.py`, `g50_browser.mjs`; `viewer/src/ssu/scan-game.ts`, `user-client.ts`, `user.html`, `ui.css`; `bench/recon_engines.py` (the header keys), `bench/live_server.py` (the wave event); raw outputs under `outputs/coverage-game/G50/` (untracked; the first browser run in `browser-first/`).
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
@@ -3301,3 +3361,4 @@ bash experiments/coverage-game/run_G49_coverage-game.sh metrics   # outputs/cove
 | The untrimmed StreamVGGT run at 518x392, the authors' setting, reaches frame 200 at about 31 GB allocated, within the 48 GB card (plan `misty-painting-summit`, memory bound) | G37 | Both repeats ran out of memory at frame 192: 30.96 GB allocated at frame 191 (about 32 GB at frame 200 by extrapolation) and 50.17 GB reserved; why the reserve grew that far was not tested. |
 | S2Tok's own Gaussians give each keyframe's camera direction within 10 degrees at the median and 20 at the 90th percentile on stump and bonsai (G49 H1) | G49 | Bonsai 2.2 / 4.1 degrees; stump 13.0 / 25.2, worse once its memory is full (13.2 / 28.6). The camera-based coverage game was not built. |
 | The extra decode of a keyframe's 576 patches and the DLT cost at most 30 ms per update at a full memory (G49 H2) | G49 | 42.3 ms on stump, 45.3 ms on bonsai (p50 at a full memory). |
+| Standing still, S2Tok's scene memory grows by under 2% of the first photo's tokens over 60 photos (G50 H2) | G50 | Bonsai +0.0%, stump +12.0% (576 to 645 tokens, all in the first 8 photos, 1.7 points of the scan meter); the rule fired on neither. |
