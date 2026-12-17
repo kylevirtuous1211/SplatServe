@@ -1,7 +1,8 @@
 # Sourced by the S2Tok live-capacity runners (G45b, G46), after G34's runner: a fresh S2Tok server for every run
 # (bench/live.sh --model s2tok, loopback, its defaults: round-robin, latest-wins, q8, 4000 scene tokens, period 1 s),
 # N simulated users (probes/live_client.py) in the same image, and G34's contamination rule.
-# The runner sets PY, OUT, PORT, DURATION, DATA (mounted read-only for the users) and IMAGE first.
+# The runner sets PY, OUT, PORT, DURATION, DATA (mounted read-only for the users) and IMAGE first; SERVER_ARGS, if
+# set, goes to the server's command line (G51-G53) and into each run's meta.json.
 #   measure <run> <users> <margin> [live_client arguments...]
 
 cpu_busy() {  # cpu_busy <seconds>: percent of all CPUs busy over that many seconds
@@ -30,17 +31,18 @@ one_run() {  # one_run <run> <users> <margin> [client args]: 0 clean, 2 contamin
   shift 3
   mkdir -p "$run"
   "$PY" - "$run" "$users" "$margin" "$*" <<'EOF'
-import json, socket, subprocess, sys, time
+import json, os, socket, subprocess, sys, time
 run, users, margin, client = sys.argv[1:5]
 git = lambda *a: subprocess.run(["git", *a], capture_output=True, text=True).stdout.strip()
 json.dump({"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--porcelain", "--untracked-files=no")),
            "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "users": int(users),
-           "margin": float(margin), "client_args": client, "host": socket.gethostname(),
+           "margin": float(margin), "client_args": client, "server_args": os.environ.get("SERVER_ARGS", ""),
+           "host": socket.gethostname(),
            "gpu": subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version,clocks.max.sm", "--format=csv,noheader"],
                                  capture_output=True, text=True).stdout.strip()}, open(f"{run}/meta.json", "w"), indent=1)
 EOF
   MODEL=s2tok PORT=$PORT NAME=$name bash bench/live.sh --log "$PWD/$run/events.jsonl" --admission-margin "$margin" \
-    > "$run/server.log" 2>&1 &
+    ${SERVER_ARGS:-} > "$run/server.log" 2>&1 &
   for _ in $(seq 1 150); do
     grep -q "SplatServe on" "$run/server.log" && { ready=1; break; }
     grep -q Traceback "$run/server.log" && break
