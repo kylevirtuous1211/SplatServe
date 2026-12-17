@@ -179,8 +179,8 @@ svg.spark { width: 100%; height: 26px; display: block; overflow: visible; cursor
   animation: wave-ring 2.4s ease-out forwards;
 }
 #wave span {
-  position: relative; color: var(--series-4); font-size: clamp(1.6rem, 6vw, 3rem); font-weight: 800; letter-spacing: 0.08em;
-  text-shadow: 0 0 18px rgba(106, 79, 201, 0.6); animation: wave-text 2.4s ease-out forwards;
+  position: relative; color: #fff; font-size: clamp(1.6rem, 6vw, 3rem); font-weight: 800; letter-spacing: 0.08em;
+  text-shadow: 0 0 10px var(--series-4), 0 0 26px var(--series-4); animation: wave-text 2.4s ease-out forwards;
 }
 @keyframes wave-ring { from { transform: scale(0.1); opacity: 1; } to { transform: scale(4); opacity: 0; } }
 @keyframes wave-text { 0% { opacity: 0; transform: scale(0.8); } 20% { opacity: 1; transform: scale(1); } 80% { opacity: 1; } 100% { opacity: 0; } }
