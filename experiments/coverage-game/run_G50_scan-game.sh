@@ -74,7 +74,7 @@ case "${1:-}" in
     env -u DISPLAY "$CHROME" --headless=new --no-sandbox --remote-debugging-port="$CDP" --user-data-dir="$PROFILE" \
       --enable-unsafe-webgpu --enable-features=Vulkan --use-angle=vulkan --disable-vulkan-surface --ignore-gpu-blocklist \
       --use-fake-device-for-media-stream --use-fake-ui-for-media-stream --use-file-for-fake-video-capture="$PWD/$run/garden-512x288-1fps.y4m" \
-      --no-first-run --window-size=1440,900 about:blank > "$run/chrome.log" 2>&1 &
+      --no-first-run --window-size=1440,1400 about:blank > "$run/chrome.log" 2>&1 &
     CHROME_PID=$!
     trap 'kill $CHROME_PID 2>/dev/null; docker stop "$NAME" > /dev/null 2>&1; rm -rf "$PROFILE"' EXIT
     for _ in $(seq 1 30); do curl -s "http://127.0.0.1:$CDP/json/version" > /dev/null && break; sleep 1; done
