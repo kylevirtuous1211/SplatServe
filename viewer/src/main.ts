@@ -6,18 +6,22 @@ const pageParams = new URLSearchParams(window.location.search);
 document.body.classList.toggle('debug-mode', pageParams.get('debug') === '1');
 document.body.classList.toggle('viewer-mode', pageParams.has('model_url'));
 
+// Inside the user page, say why the viewer could not start, instead of leaving it on 載入中.
+function fail(message: string) {
+  (document.querySelector('#title') as HTMLElement).innerText = message;
+  if (window.parent !== window) window.parent.postMessage({ type: 'ssu-error', message }, window.location.origin);
+}
+
 (async () => {
   if (navigator.gpu === undefined) {
-    const h = document.querySelector('#title') as HTMLElement;
-    h.innerText = 'WebGPU is not supported in this browser.';
+    fail('WebGPU is not supported in this browser.');
     return;
   }
   const adapter = await navigator.gpu.requestAdapter({
     powerPreference: 'high-performance',
   });
   if (adapter === null) {
-    const h = document.querySelector('#title') as HTMLElement;
-    h.innerText = 'No adapter is available for WebGPU.';
+    fail('No adapter is available for WebGPU.');
     return;
   }
   const evalParam = new URLSearchParams(window.location.search).get('eval');
@@ -48,5 +52,5 @@ document.body.classList.toggle('viewer-mode', pageParams.has('model_url'));
   assert(canvas !== null);
   const context = canvas.getContext('webgpu') as GPUCanvasContext;
 
-  init(canvas, context, device, features_list);
-})();
+  await init(canvas, context, device, features_list);
+})().catch((e: unknown) => fail(e instanceof Error ? `${e.name}: ${e.message}` : String(e)));
