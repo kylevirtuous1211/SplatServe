@@ -75,6 +75,9 @@ def step0(args):
         fill = index
         row = {"fill_updates": fill, "service": [], "upload": [], "step": [], "static": [], "encode": [], "bytes": []}
         for _ in range(args.steps):  # as gpu_loop: start, engine.update, encode, service = now - start
+            if args.period:
+                time.sleep(max(0.0, args.period - (time.perf_counter() - row.get("_last", 0.0))))
+                row["_last"] = time.perf_counter()
             start = time.perf_counter()
             state, pred = engine.update(state, frames[index])
             message = update_format.encode(pred, 0, "q8", {})
@@ -105,6 +108,7 @@ def step0(args):
                 index += 1
         row["admit"], row["positions"] = admit.samples, positions.samples
         assert tokens(state) == cap, f"cap {cap}: {tokens(state)} tokens after the timed updates"
+        row.pop("_last", None)
         row["median_ms"] = {key: 1000 * statistics.median(row[key]) for key in
                             ("service", "upload", "step", "static", "encode", "admit", "positions")}
         row["bytes_median"] = statistics.median(row["bytes"])
@@ -125,6 +129,8 @@ if __name__ == "__main__":
     s0.add_argument("--caps", type=int, nargs="+", default=[576, 1000, 2000, 4000])
     s0.add_argument("--steps", type=int, default=20)
     s0.add_argument("--max-frames", type=int, default=400)
+    s0.add_argument("--period", type=float, default=0.0,
+                    help="seconds between the starts of the service-pass updates (G48's users send one per second); 0 back to back")
     args = parser.parse_args()
     torch.backends.cuda.matmul.allow_tf32 = True
     {"step0": step0}[args.command](args)
