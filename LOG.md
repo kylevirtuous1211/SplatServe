@@ -3488,6 +3488,57 @@ Under `rr` the light user is rank 5 with weight 1, like the others.
 
 ---
 
+## G54 - Step 0: an S2Tok update on the live server's path costs 58.5, 68.7, 98.9 and 167.2 ms back to back with the memory capped at 576, 1000, 2000 and 4000 tokens, so a partial update of k = 1000 tokens would cost about 70 ms (P = 11 users) and the fixed cost is 37.5 ms; the registered calibration failed (167.2 ms against 150-165), because back-to-back updates hold the card at its power cap, and the timing line stopped as registered
+
+**Question.**
+Where does one S2Tok update's time go on the live server's path, and what would an update cost if only k = 1000 of the 4000 scene tokens went through the network (G55's partial update)?
+The answer sets G56's capacity prediction before any partial-update code exists, and says whether the CPU-GPU copies matter.
+
+**Setup.**
+- Lane: exploratory; registered in plan mode on 2026-12-20 (Taipei; the Tuesday plan's first experiment), the derivation, calibration and predictions fixed in the runner's header before the run.
+- `bench/s2tok_time_split.py step0` in the `s2tok-live:96e8f58` image: `S2TokEngine` as the server builds it (448x252, tf32 matmuls, bf16 model, then the q8 encode), stump's photos through the client's 512x288 JPEG at quality 90 and the server's decode, the clip bounced.
+- For each memory cap (576, 1000, 2000, 4000 tokens) the memory was filled, then 20 updates were timed as `gpu_loop` times them (service = `engine.update` plus encode), 20 with the parts split by synchronizes (frame upload, `model.step`, `static_scene`, encode), and 20 with the model's admission and token-position steps timed alone; medians.
+- Registered derivation: t = service(1000) + [static + encode + admission + positions](4000) - [the same](1000), because a partial update runs the network on 1000 tokens but still post-processes, encodes, admits against and re-centres the whole 4000-token scene; P = floor(0.89 / (1.12 t)), the admission budget over G48's 12% slowdown under load.
+- Calibration (a bug check): service at the cap 4000 between 150 and 165 ms (G48 measured 155-159 ms at the cap).
+- Predictions, reported: t 70-85 ms, P 9-11, the intercept of service against the cap 51-62 ms (Fable's estimate from G45b's fit).
+- Run 2026-12-19 17:08Z on this machine's RTX 6000 Ada, driver 595.112.07, commit 64325dd, no other process on the GPU, 1-minute load 0.2; `meta.json` says dirty because an untracked file of the next experiment (`bench/s2tok_partial.py`) appeared in the worktree during the run, which the run does not import.
+
+**Command.**
+```
+bash experiments/partial-update/run_G54_s2tok-time-split.sh step0     # the GPU must be free
+bash experiments/partial-update/run_G54_s2tok-time-split.sh metrics   # outputs/partial-update/G54/metrics.json
+```
+
+**Results.**
+Medians of 20 updates each, back to back (ms):
+
+| cap (tokens) | service | `model.step` | upload | `static_scene` | encode | admission | positions | bytes |
+|---|---|---|---|---|---|---|---|---|
+| 576 | 58.5 | 56.4 | 0.1 | 0.7 | 1.1 | 1.2 | 1.6 | 0.41 MB |
+| 1000 | 68.7 | 66.6 | 0.1 | 0.6 | 1.1 | 1.3 | 1.6 | 0.64 MB |
+| 2000 | 98.9 | 96.8 | 0.1 | 0.7 | 1.3 | 1.4 | 1.6 | 1.05 MB |
+| 4000 | **167.2** | 164.6 | 0.1 | 0.9 | 1.8 | 1.4 | 1.6 | 1.72 MB |
+
+- t(k = 1000) = 68.7 + 5.7 - 4.6 = **69.8 ms**, so **P = 11**; just under the predicted 70-85 ms, P inside 9-11.
+- The line of service against the cap has intercept **37.5 ms** and slope 32.1 us per token, below the predicted 51-62 ms: the frame's own pass is cheaper than Fable's estimate.
+- What does not shrink with k (post-processing, encode, admission and positions over the whole scene) is 5.7 ms at 4000 tokens; the frame's upload from pageable memory is 0.1 ms.
+- **Calibration failed**: 167.2 ms at the cap 4000, outside 150-165 ms; as registered, the Ada's timing work (G54's profile, G56, G58) stopped until the plan is revised.
+- Diagnostic after the failure, not registered (`outputs/partial-update/G54/diagnostics/duty1hz`, commit 3ba478f): back to back the board drew 281 W of its 300 W cap with the SM clock near 1,690 MHz; with the service-pass updates one second apart, as G48's users send them, the cap 4000 took **158.4 ms** (inside G48's 155-159) and the cap 1000 68.2 ms.
+  G48 itself measured 169-176 ms per update once its loop was saturated at 278-280 W.
+  So the card had not drifted; the registered window compared a back-to-back measurement with G48's one-per-second one.
+
+**What it means.**
+- If quality allows (G55), updating 1000 tokens instead of 4000 cuts an update from about 160 to about 70 ms; at one keyframe per second that is 11 users against 5 (G56 measures it).
+- The network itself is the cost: at the cap 4000, 164.6 of 167.2 ms is `model.step`, and every copy between the CPU and the GPU together is under 3 ms; the pinned-frame fix of G22 has little to win here.
+- The fixed cost of 37.5 ms bounds any scheme that updates fewer tokens: even with none, about floor(0.89 / (1.12 x 0.0375)) = 21 users (an estimate).
+- The calibration window was mis-specified, not the card: a revised window (one update per second) needs plan mode before the timing line resumes.
+
+**Overturns.** The prediction that the fixed cost is 51-62 ms (G54's reported prediction, from Fable's fit) is refuted (37.5 ms).
+
+**Files.** `bench/s2tok_time_split.py`, `experiments/partial-update/run_G54_s2tok-time-split.sh`; raw outputs under `outputs/partial-update/G54/` (untracked).
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
@@ -3538,3 +3589,4 @@ Under `rr` the light user is rank 5 with weight 1, like the others.
 | S2Tok's own Gaussians give each keyframe's camera direction within 10 degrees at the median and 20 at the 90th percentile on stump and bonsai (G49 H1) | G49 | Bonsai 2.2 / 4.1 degrees; stump 13.0 / 25.2, worse once its memory is full (13.2 / 28.6). The camera-based coverage game was not built. |
 | The extra decode of a keyframe's 576 patches and the DLT cost at most 30 ms per update at a full memory (G49 H2) | G49 | 42.3 ms on stump, 45.3 ms on bonsai (p50 at a full memory). |
 | Standing still, S2Tok's scene memory grows by under 2% of the first photo's tokens over 60 photos (G50 H2) | G50 | Bonsai +0.0%, stump +12.0% (576 to 645 tokens, all in the first 8 photos, 1.7 points of the scan meter); the rule fired on neither. |
+| An S2Tok update's fixed cost on the live path (the frame's own pass, the intercept against the memory cap) is 51-62 ms (G54 prediction) | G54 | 37.5 ms; 32.1 us per token above it (448x252, back to back). |
