@@ -109,7 +109,7 @@ stage() {
   echo "nano4 /home then /work:" $quota
   awk 'NR == 3 { gsub("G", ""); exit !($2 + 0 >= 230) }' <<< "$quota" || die "/work has less than 230 GB free: not staging"
   staging=$(mktemp -d)
-  trap 'rm -rf "$staging"' EXIT
+  trap "rm -rf '$staging'" EXIT
   mkdir -p "$staging/code"
   git archive HEAD | tar -x -C "$staging/code"
   printf '{"commit": "%s", "dirty": false, "s2tok_commit": "%s", "sif_sha256": "%s"}\n' "$(git rev-parse HEAD)" \
