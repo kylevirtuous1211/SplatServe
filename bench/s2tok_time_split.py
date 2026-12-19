@@ -7,8 +7,14 @@ quality 90, then the server's decode, the clip bounced), then time --steps updat
   parts       the same work split with a synchronize between the parts: frame upload, model.step, static_scene, encode;
   inner       model.step with model._admit and model._next_positions timed alone (synchronize around each).
 Writes <out>/step0.json with every sample and the medians.
+
+profile <images> <out>: for each cap in --caps, fill the memory, time --steps updates as the service pass does, then
+run --steps more under torch.profiler with each part of the network inside a record_function, and attribute every GPU
+kernel and copy to the innermost part that launched it. "attention" is every kernel whose name holds flash, fmha, sdpa
+or softmax, plus everything the admission head's two MultiheadAttention modules launch. Idle is an update's wall time
+less the union of its GPU intervals. Writes <out>/profile.json (per-update sums, medians) and one trace per cap.
 """
-import argparse, dataclasses, io, json, statistics, sys, time
+import argparse, dataclasses, io, json, re, statistics, sys, time
 from pathlib import Path
 
 import torch
@@ -119,6 +125,136 @@ def step0(args):
     (Path(args.out) / "step0.json").write_text(json.dumps(result, indent=1))
 
 
+ATTENTION = re.compile("flash|fmha|sdpa|softmax", re.I)
+
+
+def annotate(model):
+    """record_function around each part of the network, by forward hooks on modules and wrappers on methods."""
+    from torch.profiler import record_function
+    vit = model.vit
+
+    def hook(module, label):
+        stack = []
+        module.register_forward_pre_hook(lambda m, a: stack.append(record_function(label).__enter__()))
+        module.register_forward_hook(lambda m, a, o: stack.pop().__exit__(None, None, None))
+
+    for i, blk in enumerate(vit.blocks):
+        hook(blk, "frame blocks 0-12" if i < vit.alt_start else "global blocks" if vit.is_global(i) else "frame-local blocks")
+    for blk in model.scene_local_blocks:
+        hook(blk, "scene-local blocks")
+    hook(model.admission_head.cross, "admission attention")
+    hook(model.admission_head.self_attn, "admission attention")
+    hook(model.gaussian_head, "gaussian head")
+    def wrap(owner, name, label):
+        inner = getattr(owner, name)
+
+        def wrapped(*args, **kwargs):
+            with record_function(label):
+                return inner(*args, **kwargs)
+        setattr(owner, name, wrapped)
+
+    for name, label in (("step", "model.step rest"), ("_admit", "admission"), ("_decode", "decoder"),
+                        ("_color_features", "colour"), ("_next_positions", "positions")):
+        wrap(model, name, label)
+    wrap(recon_engines, "static_scene", "static_scene")
+
+
+def attribute(trace):
+    """Per update: GPU milliseconds by part, attention, copies by direction, and idle (wall less GPU busy)."""
+    events = [e for e in json.loads(Path(trace).read_text())["traceEvents"] if e.get("ph") == "X"]
+    launch = {e["args"]["correlation"]: e["ts"] for e in events
+              if e.get("cat") in ("cuda_runtime", "cuda_driver") and "correlation" in e.get("args", {})}
+    spans = sorted((e["ts"], e["ts"] + e["dur"], e["name"]) for e in events if e.get("cat") == "user_annotation")
+    updates = [(a, b) for a, b, name in spans if name == "update"]
+    gpu = [e for e in events if e.get("cat") in ("kernel", "gpu_memcpy", "gpu_memset")]
+    rows = [{"wall": (b - a) / 1000, "parts": {}, "attention": 0.0, "HtoD": 0.0, "DtoH": 0.0, "busy": []}
+            for a, b in updates]
+    for e in gpu:
+        t = launch.get(e.get("args", {}).get("correlation"))
+        if t is None:
+            continue
+        u = next((n for n, (a, b) in enumerate(updates) if a <= t <= b), None)
+        if u is None:
+            continue
+        inside = [(b - a, name) for a, b, name in spans if a <= t <= b and name != "update"]
+        part = min(inside)[1] if inside else "other"
+        ms, row = e["dur"] / 1000, rows[u]
+        row["parts"][part] = row["parts"].get(part, 0.0) + ms
+        if ATTENTION.search(e["name"]) or part == "admission attention":
+            row["attention"] += ms
+        for direction in ("HtoD", "DtoH"):
+            if e.get("cat") == "gpu_memcpy" and direction in e["name"]:
+                row[direction] += ms
+        row["busy"].append((e["ts"], e["ts"] + e["dur"]))
+    for row in rows:
+        busy, end = 0.0, float("-inf")
+        for a, b in sorted(row.pop("busy")):
+            busy += max(0.0, b - max(a, end))
+            end = max(end, b)
+        row["gpu_busy"], row["idle"] = busy / 1000, row["wall"] - busy / 1000
+    return rows
+
+
+def profile(args):
+    from torch.profiler import ProfilerActivity, record_function
+    from torch.profiler import profile as torch_profile
+    engine = recon_engines.S2TokEngine(argparse.Namespace(model="s2tok", weights=args.weights, scene_tokens=4000))
+    model = engine.model
+    annotate(model)
+    frames = keyframes(args.images, args.max_frames)
+    out = Path(args.out)
+    out.mkdir(parents=True, exist_ok=True)
+    result = {"caps": {}, "steps": args.steps, "period": args.period, "gpu": torch.cuda.get_device_name()}
+    for cap in args.caps:
+        model.config.max_scene_tokens = cap
+        engine.capacity = model.config.gaussians_per_token * cap
+        state, index = engine.prime(frames[0]), 1
+        while tokens(state) < cap:
+            if index >= len(frames) - 2 * args.steps:
+                sys.exit(f"cap {cap}: the memory reached only {tokens(state)} tokens in {index} frames")
+            state, _ = engine.update(state, frames[index])
+            index += 1
+        service, last = [], 0.0
+
+        def update(state, index):
+            nonlocal last
+            if args.period:
+                time.sleep(max(0.0, args.period - (time.perf_counter() - last)))
+                last = time.perf_counter()
+            start = time.perf_counter()
+            with record_function("update"):
+                with record_function("engine.update rest"):
+                    state, pred = engine.update(state, frames[index])
+                with record_function("encode"):
+                    update_format.encode(pred, 0, "q8", {})
+            service.append(time.perf_counter() - start)
+            return state
+
+        for _ in range(args.steps):
+            state = update(state, index)
+            index += 1
+        plain = service[:]
+        service.clear()
+        with torch_profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
+            for _ in range(args.steps):
+                state = update(state, index)
+                index += 1
+        assert tokens(state) == cap, f"cap {cap}: {tokens(state)} tokens after the profiled updates"
+        trace = out / f"trace_cap{cap}.json"
+        prof.export_chrome_trace(str(trace))
+        rows = attribute(trace)
+        assert len(rows) == args.steps, f"cap {cap}: {len(rows)} updates in the trace"
+        parts = sorted({p for r in rows for p in r["parts"]})
+        med = {p: statistics.median(r["parts"].get(p, 0.0) for r in rows) for p in parts}
+        for key in ("wall", "gpu_busy", "idle", "attention", "HtoD", "DtoH"):
+            med[key] = statistics.median(r[key] for r in rows)
+        med["service_plain"] = 1000 * statistics.median(plain)
+        med["service_profiled"] = 1000 * statistics.median(service)
+        result["caps"][str(cap)] = {"fill_updates": index - 2 * args.steps, "updates": rows, "median_ms": med}
+        print(f"cap {cap}:", {k: round(v, 1) for k, v in med.items()}, flush=True)
+    (out / "profile.json").write_text(json.dumps(result, indent=1))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     sub = parser.add_subparsers(dest="command", required=True)
@@ -131,6 +267,14 @@ if __name__ == "__main__":
     s0.add_argument("--max-frames", type=int, default=400)
     s0.add_argument("--period", type=float, default=0.0,
                     help="seconds between the starts of the service-pass updates (G48's users send one per second); 0 back to back")
+    pr = sub.add_parser("profile")
+    pr.add_argument("images")
+    pr.add_argument("out")
+    pr.add_argument("--weights", required=True)
+    pr.add_argument("--caps", type=int, nargs="+", default=[576, 4000])
+    pr.add_argument("--steps", type=int, default=20)
+    pr.add_argument("--max-frames", type=int, default=400)
+    pr.add_argument("--period", type=float, default=0.0)
     args = parser.parse_args()
     torch.backends.cuda.matmul.allow_tf32 = True
-    {"step0": step0}[args.command](args)
+    {"step0": step0, "profile": profile}[args.command](args)

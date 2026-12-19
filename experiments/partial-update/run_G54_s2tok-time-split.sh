@@ -18,9 +18,22 @@
 #   Prediction, reported: t 70-85 ms, P 9-11; the intercept 51-62 ms (Fable's estimate from G45b's fit).
 #   If P < 7, G56 does not run its capacity grid; if 7 <= P < 9, G56 runs and its H1 (capacity >= 9) is expected to fail.
 #
-# Profile (`profile`, after G55): registered in the plan, added to this runner before it runs.
+# Profile (`profile`, after G55; runs only once the revised calibration is approved in plan mode): the same script's
+# `profile` at the caps 576 and 4000, updates one second apart as G48's users send them; at each cap the memory is
+# filled, 20 updates are timed without the profiler and 20 under torch.profiler, every GPU kernel and copy attributed to
+# the innermost part that launched it (frame blocks 0-12, global blocks, frame-local blocks, scene-local blocks,
+# decoder, Gaussian head, admission, positions, colour, model.step rest, static_scene, encode, engine.update rest).
+#   "Attention" (fixed before the run): kernels whose names hold flash, fmha, sdpa or softmax, plus everything the
+#   admission head's two MultiheadAttention modules launch. Idle: an update's wall time less the union of its GPU
+#   intervals. Copies: host-to-device and device-to-host memcpy time.
+#   Calibration (bug check, exit 3): the unprofiled update at cap 4000 between 150 and 165 ms.
+#   Null: the FLOP split counted from the code at 4000 tokens (fixed 11%, linear in the tokens 62%, attention 27%).
+#   Predictions, reported: at cap 4000 attention 30-64 ms; copies and idle together 5-15 ms; the frame upload <= 3 ms.
+#   Decisions: attention >= 60 ms at cap 4000 sends an attention arm to plan mode; copies and idle >= 15 ms send a
+#   pinned-memory and overlap experiment to plan mode; neither is run here.
 #
 # Usage: bash experiments/partial-update/run_G54_s2tok-time-split.sh step0     (the GPU must be free; resumable)
+#        bash experiments/partial-update/run_G54_s2tok-time-split.sh profile   (after G55; the GPU must be free)
 #        bash experiments/partial-update/run_G54_s2tok-time-split.sh metrics   (re-derive outputs/partial-update/G54/metrics.json)
 set -u
 cd "$(dirname "$0")/../.."
@@ -59,7 +72,21 @@ for cap in caps:
     print(f"cap {cap}: " + ", ".join(f"{k} {v:.1f}" for k, v in med[cap].items()) + " ms")
 print(f"t(k=1000) {t:.1f} ms -> P {metrics['P']}; intercept {metrics['intercept_ms']:.1f} ms, "
       f"{metrics['slope_us_per_token']:.1f} us/token; calibration ok {metrics['calibration_ok']}")
+prof = out / "profile/r1/profile.json"
+if prof.exists():
+    caps = json.loads(prof.read_text())["caps"]
+    p = {int(cap): row["median_ms"] for cap, row in caps.items()}
+    top = p[4000]
+    metrics["profile"] = {"median_ms_by_cap": p, "calibration_ok": 150 <= top["service_plain"] <= 165,
+                          "attention_ms": top["attention"], "copies_idle_ms": top["HtoD"] + top["DtoH"] + top["idle"],
+                          "attention_arm_to_plan": top["attention"] >= 60,
+                          "pinned_to_plan": top["HtoD"] + top["DtoH"] + top["idle"] >= 15}
+    for cap in sorted(p):
+        print(f"profile cap {cap}: " + ", ".join(f"{k} {v:.1f}" for k, v in sorted(p[cap].items())) + " ms")
+    print("profile:", {k: v for k, v in metrics["profile"].items() if k != "median_ms_by_cap"})
 (out / "metrics.json").write_text(json.dumps(metrics, indent=1))
+if prof.exists() and not metrics["profile"]["calibration_ok"]:
+    sys.exit(4)
 sys.exit(0 if metrics["calibration_ok"] else 3)
 EOF
 }
@@ -77,5 +104,17 @@ case ${1:-} in
       "$DATA/stump/images_4" "$run" --weights "$WEIGHTS_DIR/$S2TOK_WEIGHTS"
     report || { echo "G54 step 0: calibration failed (service at cap 4000 outside 150-165 ms)"; exit 3; }
     echo "G54 step 0 done" ;;
-  *) echo "usage: $0 step0 | metrics"; exit 1 ;;
+  profile)
+    . bench/sweep_lib.sh
+    . bench/recon_lib.sh
+    recon_pinned "$S2TOK" "$S2TOK_COMMIT"
+    sums_ok "$S2TOK_WEIGHTS" || { echo "S2Tok's weights fail their sha256"; exit 3; }
+    mkdir -p "$OUT/_redo" "$OUT/_aborted"
+    run=$OUT/profile/r1
+    recon_measure "$run" "${RUN_ARGS[@]}" "$RECON_IMAGE" python -B bench/s2tok_time_split.py profile \
+      "$DATA/stump/images_4" "$run" --weights "$WEIGHTS_DIR/$S2TOK_WEIGHTS" --period 1
+    report
+    [ $? = 4 ] && { echo "G54 profile: calibration failed (unprofiled update at cap 4000 outside 150-165 ms)"; exit 3; }
+    echo "G54 profile done" ;;
+  *) echo "usage: $0 step0 | profile | metrics"; exit 1 ;;
 esac
