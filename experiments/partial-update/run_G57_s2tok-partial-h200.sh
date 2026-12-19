@@ -296,9 +296,9 @@ steps = lambda arm, s: [json.loads(l)["t_ms"] for l in (out / f"runs/{arm}/{s}_r
 for arm in ("P-1000-" + sel, "P-1000-recent", "P-2000-" + sel, "S-bf16-16k", f"P-1000-{sel}-16k"):
     d = {s: runs[f"{arm}/{s}"]["final"] - control[s] for s in control if f"{arm}/{s}" in runs}
     m[arm] = {"delta_by_scene": d, "median": statistics.median(d.values()) if d else None}
-ada_median = summary["arms"][f"P-1000-{sel}"]["median_delta"]
+ada_median = summary["arms"].get(f"P-1000-{sel}", {}).get("median_delta")
 h = m[f"P-1000-{sel}"]["median"]
-if h is not None and len(m[f"P-1000-{sel}"]["delta_by_scene"]) == 7:
+if h is not None and ada_median is not None and len(m[f"P-1000-{sel}"]["delta_by_scene"]) == 7:
     m["replicated"] = (h >= 0) == (ada_median >= 0) and abs(h - ada_median) <= 0.1
 big = f"P-1000-{sel}-16k"
 if all(f"{a}/{s}" in runs for a in (big, f"P-1000-{sel}") for s in ("bicycle", "stump")):
