@@ -43,6 +43,17 @@ class PartialStep:
             return out, memory
         return self._partial(image, memory)
 
+    def dump(self):
+        """The cache as tensors under "_" keys, so the live server keeps it in the user's state beside the memory."""
+        out = {f"_g_{name}": value for name, value in self.gaussians.items()}
+        out.update(_score=self.score, _ever=self.ever_active)
+        return out
+
+    def load(self, cache):
+        if cache:
+            self.gaussians = {name: cache[f"_g_{name}"] for name in FIELDS}
+            self.score, self.ever_active = cache["_score"], cache["_ever"]
+
     def _choose(self, M):
         if self.k >= M:
             return torch.arange(M, device=self.score.device)
