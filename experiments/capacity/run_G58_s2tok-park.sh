@@ -16,6 +16,7 @@
 # Reported, not criteria: how many seconds each run spends overloaded (10 s windows whose service time sums to 9.5 s or
 #   more) and its drops; the parked users' p95 in the last 60 s (the latency of sending a stored scene, not of
 #   reconstruction); the control's busy share and SLO; the parked updates' busy share apart from the model's.
+# Bug checks: probes/park_check.py on the CPU first (exit 3); no parked update in the control arm.
 # Its quality cost is G55's S-bf16-freeze arm.
 #
 # Usage: bash experiments/capacity/run_G58_s2tok-park.sh            (the GPU must be free; resumable)
@@ -81,6 +82,8 @@ EOF
 }
 
 if [ "${1:-}" = metrics ]; then report; exit; fi
+docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD:ro" -w "$PWD" "$IMAGE" \
+  python -B probes/park_check.py 2>&1 | grep -q PARK_OK || { echo "probes/park_check.py failed: a bug"; exit 3; }
 for n in 10 20; do
   for rep in 1 2; do
     order="control park"; [ "$rep" = 2 ] && order="park control"
