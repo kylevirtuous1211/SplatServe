@@ -3539,6 +3539,80 @@ Medians of 20 updates each, back to back (ms):
 
 ---
 
+## G55 - Updating 1000 of S2Tok's scene tokens per step instead of all of them costs a median 0.30 dB of Final PSNR when the admission head's attention picks them (worst -0.98 dB, so the gate passes by 0.004 and 0.02 dB), but 1000 picked at random lose nothing at the median (+0.08 dB; worst -0.68) and beat attention by 0.38 dB, so H2 is refuted and the registered rule gives G56 the random selector; the newest 1000 lose 2.07 dB
+
+**Question.**
+Once S2Tok's scene memory is full, every keyframe rewrites and re-decodes all 4000 scene tokens (G54: 164.6 of 167.2 ms is `model.step`).
+If only k tokens go through the network each step and the rest keep their tokens and Gaussians (the partial update), how much held-out quality is lost?
+And does choosing the k by the admission head's attention beat choosing the newest k or k at random?
+This is the gate for G56 (capacity with the partial update) and the test of whether "the model's own attention picks what to update" is worth a slide.
+
+**Setup.**
+- Lane: exploratory (a gate); registered in plan mode on 2026-12-20 (Taipei; the Tuesday plan's second experiment), the arms, statistic, hypotheses and selector rule fixed in the runner's header before any run.
+- The partial update (`bench/s2tok_partial.py`, `PartialStep`): the k active tokens go through `_encode` and `_decode`; the frozen tokens keep their tokens, colours and 32 Gaussians each; the admission head always sees all M tokens (the active ones as updated this step), so a frozen token can still earn weight; the tokens admitted at a step are always active at the next.
+- Selectors: `attn`, the previous step's admission attention summed over the frame's patches, top k; `recent`, the newest k tokens; `random`, k at random (seeds 0 and 1, the chance control).
+- G43's and G52's harness unchanged (`bench/wholescene_step0.py`): the 7 Mip-NeRF 360 scenes at 252x252, every 8th photo held out and the rest fed in order, Final PSNR at the held-out cameras with one fitted scale, scored with gsplat in the ReCoSplat image; S2Tok in bf16, memory cap 4000, one run per scene and arm (deterministic on this card).
+- Arms, 7 scenes each: `P-1000-attn`, `P-1000-recent`, `P-1000-random-s0`, `P-1000-random-s1`; `P-500-attn` and `P-500-recent` (reported only); `S-bf16-freeze` (once the memory is full the frame is not run: the server's `--park`, G58).
+- Control: G43's `S-bf16` per scene, not rerun. Statistic: each scene's difference against it (delta), its median and its worst; selectors compared by the per-scene paired difference, random as the mean of its two seeds.
+- H1 (the gate): `P-1000-attn`'s median delta >= -0.3 dB and its worst >= -1.0 dB; prediction, median in [-0.3, +0.3].
+- H2: attn beats recent and beats random, each by a paired median of at least +0.1 dB with attn ahead in at least 5 of 7 scenes.
+- G56's selector: of the k = 1000 selectors that pass H1's two thresholds, the one with the highest median delta, attn if it is within 0.05 dB of the best; none passes, G56 does not run.
+- Bug checks, all passed:
+  - in one process before any run (`check-partial`, stump): with k >= M the partial update equals `model.step` bit for bit at all 40 steps; with k < M and each selector, over 38 steps, the frozen rows keep their tokens, colours and Gaussians, the active rows change, at most k rows are active, the score covers every token, the memory stays within its cap;
+  - `S-bf16` on stump, rerun first: 18.1716 dB, identical to G43's;
+  - `S-bf16-freeze` writes G43's `scene.ply` byte for byte on the 5 scenes that never fill the memory.
+- Runs 2026-12-19 17:13-22:37Z on this machine's RTX 6000 Ada, driver 595.112.07, commit 56f2505 (clean in all 50 runs), images `s2tok:96e8f58` and `recosplat:2aed81e`; none contaminated or redone.
+  Another project's CPU load (1-minute load 10-16) stopped the runner three times for an hour each, as its rule says (a run starts only after 10 minutes below 8); the runs themselves started at loads of 0.1-8.6.
+
+**Command.**
+```
+bash experiments/partial-update/run_G55_s2tok-partial-quality.sh            # resumable; the GPU must be free
+bash experiments/partial-update/run_G55_s2tok-partial-quality.sh metrics    # outputs/partial-update/G55/summary.json
+```
+
+**Results.**
+Final PSNR delta (dB) against G43's `S-bf16` per scene; random is the mean of its two seeds (each seed in brackets).
+
+| scene (G43 dB) | attn 1000 | recent 1000 | random 1000 | attn 500 | recent 500 | freeze |
+|---|---|---|---|---|---|---|
+| bicycle (16.83) | -0.45 | -1.53 | -0.50 (-0.59, -0.40) | -0.99 | -1.74 | -0.53 |
+| bonsai (16.42) | -0.15 | -3.31 | -0.68 (-0.75, -0.61) | -1.07 | -3.53 | 0.00 |
+| counter (16.26) | **-0.98** | -2.13 | +0.17 (+0.27, +0.07) | -2.31 | -2.78 | 0.00 |
+| garden (16.71) | -0.30 | -1.00 | +0.08 (+0.06, +0.10) | -1.21 | -1.83 | 0.00 |
+| kitchen (17.03) | +0.06 | -2.07 | -0.07 (+0.03, -0.18) | -0.49 | -2.69 | 0.00 |
+| room (16.54) | -0.49 | -2.17 | +0.26 (+0.35, +0.18) | -2.02 | -4.10 | 0.00 |
+| stump (18.17) | -0.19 | +0.17 | +0.25 (+0.22, +0.28) | +0.23 | -0.50 | -0.33 |
+| median | **-0.30** | -2.07 | **+0.08** | -1.07 | -2.69 | 0.00 |
+| worst | -0.98 | -3.31 | -0.68 | -2.31 | -4.10 | -0.53 |
+
+- **H1 holds, on its boundary**: attn's median is -0.2965 dB against -0.3 and its worst -0.985 against -1.0; one scene's run, n = 7, cannot tell this from a failure.
+  The prediction (median in [-0.3, +0.3]) holds by the same margin.
+- **H2 is refuted**: attn beats recent by a paired median of +1.15 dB (ahead in 6 of 7) but trails random by 0.38 dB (ahead in 3 of 7; counter -1.16, room -0.75, stump -0.44).
+- Random passes H1's thresholds with the highest median (+0.08 dB, worst -0.68 on bonsai), so **the registered rule gives G56 the random selector**; recent fails them.
+- The two seeds agree within 0.2 dB on every scene.
+- Every token went through the network at least once in every arm and scene (`ever_active` equals the token count), so no selector froze a token for good.
+- The partial update changes how many tokens the memory admits, which nothing here controls for. Most tokens reached (G43 `S-bf16` in brackets):
+  - random: bonsai 4000 (3205), counter 3879-3932 (2581), garden 2217-2249 (1856), kitchen 2294-2323 (1922), room 3715-3902 (2988), 16-52% more;
+  - attn: bonsai 3454, counter 2848, garden 1772, kitchen 1981, room 2494, -17 to +10%;
+  - recent: bonsai and garden reach 4000.
+  Random's scenes carry more Gaussians, and that alone could explain part of its lead; untested.
+- Freeze, once the memory is full: bicycle -0.53 dB and stump -0.33 dB, the two scenes that fill (G58's quality cost); the other five are unchanged byte for byte.
+- k = 500 loses a median 1.07 dB (attn) and 2.69 dB (recent).
+- Time per step on stump at the cap, offline at 252x252 (reported, not used to choose): `S-bf16` 152.7 ms, k = 1000 57.2-57.8 ms (all three selectors), k = 500 47.6 ms.
+
+**What it means.**
+- Updating a quarter of the scene tokens per keyframe, chosen at random, matches updating them all at the median of these 7 scenes (+0.08 dB), though bonsai loses 0.68 dB and bicycle 0.50, at about 38% of the step's time offline; this is what G56 would put on the live server.
+- On these scenes the admission head's attention is a worse guide to which tokens to update than chance: updating the tokens the frame attends to loses to updates spread at random over the memory, so the slides do not say the attention selection helps.
+- Why random wins is not settled: it admits 16-52% more tokens, so a selector that spreads updates evenly (round robin over the memory) and a random arm with the token count held fixed are the next tests, not run.
+- Newest-first is ruled out: the old tokens are never refreshed and the scene decays (-2.07 dB).
+- G56 and G57 cannot follow the rule as written yet: the live server's `--select` and G57's arm list were written for attn and recent only, so `random` there needs plan mode; and the Ada timing line is stopped since G54's calibration.
+
+**Overturns.** The plan's premise that the admission head's attention picks the tokens worth updating (G55 H2) is refuted: random beats it by a paired median of 0.38 dB.
+
+**Files.** `bench/s2tok_partial.py`, `bench/wholescene_step0.py` (arms and `check-partial`), `experiments/partial-update/run_G55_s2tok-partial-quality.sh`; raw outputs under `outputs/partial-update/G55/` (untracked).
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
@@ -3590,3 +3664,4 @@ Medians of 20 updates each, back to back (ms):
 | The extra decode of a keyframe's 576 patches and the DLT cost at most 30 ms per update at a full memory (G49 H2) | G49 | 42.3 ms on stump, 45.3 ms on bonsai (p50 at a full memory). |
 | Standing still, S2Tok's scene memory grows by under 2% of the first photo's tokens over 60 photos (G50 H2) | G50 | Bonsai +0.0%, stump +12.0% (576 to 645 tokens, all in the first 8 photos, 1.7 points of the scan meter); the rule fired on neither. |
 | An S2Tok update's fixed cost on the live path (the frame's own pass, the intercept against the memory cap) is 51-62 ms (G54 prediction) | G54 | 37.5 ms; 32.1 us per token above it (448x252, back to back). |
+| Choosing S2Tok's k active tokens by the admission head's attention beats choosing them at random, by a paired median of at least 0.1 dB (G55 H2) | G55 | Random wins by 0.38 dB (attn ahead in 3 of 7); attn beats the newest k by 1.15 dB. |
