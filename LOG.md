@@ -3727,6 +3727,52 @@ bash experiments/partial-update/run_G56_s2tok-partial-capacity.sh metrics    # o
 
 ---
 
+## G58 - Parking S2Tok users whose memory is full (--park) frees the GPU once a crowd has scanned: with 10 or 20 users all memories fill within 21 and 53 s, after which the model runs 0% of the time and parked users get their scene back in 0.02 s (p95), while without park the GPU stays 100% busy and every user misses the SLO; the scans themselves still overload it (0 s at 10 users, 20 s at 20)
+
+**Question.**
+Once a user's S2Tok memory is full, no patch can enter it, so updating it again changes little (G55's freeze arm: -0.53 dB on bicycle, -0.33 on stump, nothing on the other five).
+If the server sends such a user its last scene again instead of running the model (`--park`), does the GPU go idle once a crowd has filled its memories, as idle VMs hand their CPU back?
+
+**Setup.**
+- Lane: exploratory; registered in plan mode on 2026-12-20 01:30 (Taipei), revised at 09:30 to run after G59's and G56's calibrations passed.
+- G48's protocol (`bench/live_lib.sh`): a fresh server per run, N users 0.25 s apart walking stump's photos to the end and back, 180 s, admission off with margin 100 (an overcommit on purpose), the full update (no partial update), N = 10 and 20, two repeats, the arms interleaved.
+- Arms: control (today's server) and park (`--park`: a parked update rewrites the last result's header and runs no model step; its update event says parked).
+- H1, fixed before any run: in every park run each user's memory is full within 120 s of its first update, and in the last 60 s the model's busy share (the service time of the updates that ran the model, over 60 s) is below 0.05; refuted if a user is not full by the end of a run or the busy share is 0.2 or more.
+- Bug checks, passed: `probes/park_check.py` on the CPU (`Server.parked()` parks only a full memory with a result to resend, only under `--park`; the header rewrite keeps the payload); no parked update in a control run; no traceback.
+- Runs 2026-12-20 02:34-03:05Z on this machine's RTX 6000 Ada, driver 595.112.07, commit 9a9a24f (clean in all 8 runs), image `s2tok-live:96e8f58`; every run clean by G34's rule (one GPU process, CPU 1.5-4.6% busy).
+
+**Command.**
+```
+bash experiments/capacity/run_G58_s2tok-park.sh            # after G59 and G56; the GPU must be free
+bash experiments/capacity/run_G58_s2tok-park.sh metrics    # outputs/capacity/G58/metrics.json
+```
+
+**Results.**
+
+| arm | N | all full by (s) | model busy, last 60 s | overloaded (s) | queue drops | p95, last 60 s (s) | worst p95 (s) | SLO | egress (Mbit/s) |
+|---|---|---|---|---|---|---|---|---|---|
+| control | 10 | 25.1 / 23.1 | 1.00 / 0.99 | 170 / 170 | 729 / 719 | 1.15 / 1.14 | 1.15 / 1.16 | fail / fail | 68 / 67 |
+| park | 10 | 21.1 / 20.1 | 0.00 / 0.00 | 0 / 0 | 13 / 10 | 0.023 / 0.025 | 0.39 / 0.22 | fail (3 short) / pass | 145 / 148 |
+| control | 20 | 68.7 / 77.6 | 1.00 / 1.00 | 170 / 170 | 2442 / 2434 | 1.14 / 1.15 | 1.17 / 1.16 | fail / fail | 69 / 70 |
+| park | 20 | 51.0 / 53.1 | 0.00 / 0.00 | 20 / 20 | 323 / 315 | 0.024 / 0.024 | 0.76 / 0.78 | fail / fail | 242 / 245 |
+
+- **H1 holds**: under park every user is full within 21 s (10 users) and 53 s (20 users), and in the last 60 s the model runs 0% of the time; resending the parked scenes takes 1-2.5% of the loop.
+- Without park the same crowd keeps the GPU 100% busy for the whole run (overloaded 170 of 180 s), drops 720-2440 keyframes and misses the SLO at every user (p95 1.14-1.17 s).
+- The scans themselves are the cost park cannot remove: while memories fill, the loop is overloaded (20 s at 20 users), keyframes are dropped and those users fall short of the SLO's results; at 10 users one repeat passes the SLO and the other falls 3 results short.
+- Parked users get many more results back than overloaded ones, so egress doubles to tripled (145-245 Mbit/s): every parked keyframe resends the whole scene.
+
+**What it means.**
+- For whole-scene memories, a full memory is an idle tenant: parking it costs the GPU nothing, so a crowd that has finished scanning leaves the card free for newcomers; the overcommit is safe after the scans, not during them.
+- The quality price is G55's freeze arm (bicycle -0.53 dB, stump -0.33, the five scenes that never fill unchanged).
+- Resending whole scenes makes the network the cost of parking; G62's deltas would send a parked user an empty update instead.
+- G58 ran the full update; with the partial update (G56) the scans cost a third as much, which was not run here.
+
+**Overturns.** Nothing; this is the first measurement of park.
+
+**Files.** `bench/live_server.py` (`--park`, `Server.parked`), `bench/update_format.py` (`rewrite`), `probes/park_check.py`, `experiments/capacity/run_G58_s2tok-park.sh`; raw outputs under `outputs/capacity/G58/` (untracked).
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
