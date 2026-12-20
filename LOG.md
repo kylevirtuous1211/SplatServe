@@ -3765,11 +3765,112 @@ bash experiments/capacity/run_G58_s2tok-park.sh metrics    # outputs/capacity/G5
 - For whole-scene memories, a full memory is an idle tenant: parking it costs the GPU nothing, so a crowd that has finished scanning leaves the card free for newcomers; the overcommit is safe after the scans, not during them.
 - The quality price is G55's freeze arm (bicycle -0.53 dB, stump -0.33, the five scenes that never fill unchanged).
 - Resending whole scenes makes the network the cost of parking; G62's deltas would send a parked user an empty update instead.
-- G58 ran the full update; with the partial update (G56) the scans cost a third as much, which was not run here.
+- G58 ran the full update; with the partial update (G56) each update during the scans costs less than half (71 against 158 ms), which was not run here.
 
 **Overturns.** Nothing; this is the first measurement of park.
 
 **Files.** `bench/live_server.py` (`--park`, `Server.parked`), `bench/update_format.py` (`rewrite`), `probes/park_check.py`, `experiments/capacity/run_G58_s2tok-park.sh`; raw outputs under `outputs/capacity/G58/` (untracked).
+
+---
+
+## G57 - On an H200, G55 replicates: 1000 random tokens per step change Final PSNR by a median +0.04 dB against the H200's own full update (Ada +0.08) and beat attention by 0.34 dB, k = 2000 loses nothing (median +0.03, worst -0.07), and a 16000-token memory adds 0.27 dB with the full update but nothing with the partial one, at 0-2% more time per step
+
+**Question.**
+Does G55's quality result hold on another card, and what are k = 2000 and a memory of 16000 tokens worth?
+
+**Setup.**
+- Lane: exploratory; registered in plan mode on 2026-12-20 01:30 (Taipei), revised at 09:30 after G55 chose random (the arms had been written for attn or recent).
+- G55's harness on one NCHC nano4 H200 per job (`bench/wholescene_step0.py`, 7 Mip-NeRF 360 scenes at 252x252, every 8th photo held out, Final PSNR at the held-out cameras), the s2tok image as an Apptainer SIF (sha256 467aa038...), scored on this machine with G43's scorer (recosplat image).
+- Arms, 7 scenes: `S-bf16` (the H200's own control), `P-1000-random-s0`/`-s1`, `P-1000-attn`, `P-1000-recent`, `P-2000-random-s0`/`-s1`; bicycle and stump: `S-bf16-16k`, `P-1000-random-16k-s0`/`-s1`; random always the mean of its two seeds.
+- Pre-registered: "replicated" if `P-1000-random`'s median delta has Ada's sign (+0.081 dB) and lies within 0.1 dB of it, the two conditions reported apart; secondary, attn minus random has a paired median < 0 with random ahead in at least 4 of 7; a bug check that the H200's `S-bf16` is within 0.5 dB of the Ada's (G43) on every scene; the 16k time ratio predicted <= 1.15.
+- Bug checks, passed: check-partial on the H200 (k >= M equals `model.step` bit for bit at 40 steps; the frozen paths); every shared asset's sha256 on the compute node; outputs fetched and sha256-checked.
+- Jobs on GOV115166, partition 8gpus: smoke 1072331 (1 GPU, 67 s) and main 1072556 (2 tasks of 1 GPU, 12.8 and 12.5 min): 0.44 GPU hours, 26.4 SU of the 480 approved; the job tree was deleted after the checked fetch.
+- Code: commit 9a9a24f (clean), except `S-bf16` on stump, run by the smoke job at 6a44c13 (the same offline harness) and reused.
+
+**Command.**
+```
+G57_NANO_USER=<user> G57_ACCOUNT=<account> bash experiments/partial-update/run_G57_s2tok-partial-h200.sh stage   # then submit smoke, fetch, score, submit main, fetch, score
+bash experiments/partial-update/run_G57_s2tok-partial-h200.sh metrics    # outputs/partial-update/G57/metrics.json
+```
+
+**Results.**
+Final PSNR delta (dB) against the H200's `S-bf16` per scene:
+
+| scene (H200 S-bf16 dB) | random 1000 (s0, s1) | attn 1000 | recent 1000 | random 2000 (s0, s1) |
+|---|---|---|---|---|
+| bicycle (16.82) | -0.50 (-0.37, -0.63) | -0.43 | -1.60 | +0.03 (-0.02, +0.07) |
+| bonsai (16.45) | -0.72 (-0.76, -0.68) | -0.19 | -3.51 | -0.07 (-0.07, -0.06) |
+| counter (16.24) | +0.20 (+0.12, +0.29) | -0.95 | -2.17 | +0.03 (+0.04, +0.02) |
+| garden (16.71) | +0.04 (+0.09, -0.00) | -0.29 | -1.14 | 0.00 |
+| kitchen (17.04) | -0.04 (-0.07, -0.01) | +0.09 | -1.90 | 0.00 |
+| room (16.53) | +0.56 (+0.53, +0.59) | -0.53 | -3.13 | +0.04 (+0.08, +0.01) |
+| stump (18.18) | +0.25 (+0.26, +0.24) | -0.19 | +0.14 | +0.14 (+0.14, +0.13) |
+| median | **+0.04** | -0.29 | -1.90 | **+0.03** |
+
+- The H200's `S-bf16` is within 0.035 dB of the Ada's on every scene (largest bonsai +0.034).
+- **Replicated**: random's median +0.04 dB has the Ada's sign and lies 0.04 dB from it; attention's median -0.29 against the Ada's -0.30.
+- **Random beats attention on the H200 too**: paired median -0.34 dB for attn minus random, random ahead in 4 of 7 (counter -1.15, room -1.09, stump -0.44).
+- k = 2000 loses nothing: median +0.03 dB, worst -0.07 (bonsai), both seeds.
+- 16000 tokens (bicycle, stump): the full update gains +0.32 and +0.21 dB over 4000 (17.14, 18.39 dB); with 1000 random tokens per step the 16k memory scores -0.03 and -0.02 dB against the 4k one.
+- Time per step on the H200, stump, median over the run: full update 80.1 ms, k = 1000 49.2, k = 2000 51.9, full 16k 129.7, k = 1000 with 16k 50.1 (ratio 1.00 on bicycle, 1.02 on stump, under the predicted 1.15); H200 times are not compared with the Ada's and are not a capacity.
+
+**What it means.**
+- The partial update's quality result is not a property of one card: both the near-zero cost of random selection and attention's loss to it reproduce within 0.05 dB on an H200.
+- k = 2000 is a free safety margin in quality (worst -0.07 dB) for a modest time cost on the H200; its live cost on the Ada was not measured.
+- A bigger memory needs more of it refreshed: with 1000 tokens updated per step, 16000 slots buy nothing, so the partial update and memory size trade against each other.
+
+**Overturns.** Nothing.
+
+**Files.** `experiments/partial-update/run_G57_s2tok-partial-h200.sh`, `bench/wholescene_step0.py` (the random arms); raw outputs and `nano4/job.yaml` (cost, deletion) under `outputs/partial-update/G57/` (untracked).
+
+---
+
+## G60 - Round-robin refresh is the worst way to pick S2Tok's 1000 active tokens: a cursor walking the memory loses a median 1.95 dB of Final PSNR and trails random by 2.12 dB (ahead in 1 of 7), so even refreshing is not why random won, and neither is admitting more tokens, since round robin fills every memory to 4000
+
+**Question.**
+In G55, 1000 tokens chosen at random per step beat the admission head's attention by 0.38 dB.
+Is it because random spreads the refreshes over the whole memory? A round-robin selector spreads them evenly and deterministically: a scheduling policy, fair share against attention's priority.
+
+**Setup.**
+- Lane: exploratory; registered in plan mode on 2026-12-20 09:30 (Taipei), the hypothesis fixed in the runner's header before any run.
+- G55's protocol and harness unchanged; one arm, `P-1000-rr`: k = 1000, the tokens admitted at a step active at the next, the rest from a cursor that walks the memory in token order and wraps, so at a full memory every token is refreshed every 4 steps.
+- Comparisons, not rerun: G43's `S-bf16`, G55's `P-1000-random` (the mean of its two seeds) and `P-1000-attn`.
+- H1: rr's paired median difference against random within +-0.10 dB and rr passing G55's gate thresholds (median delta >= -0.3, worst >= -1.0 dB); refuted if rr trails random by more than 0.10 dB with random ahead in at least 5 of 7.
+- Bug check, passed: check-partial on stump, every selector rr included (frozen rows unchanged, at most k active, the score covering every token, a PartialStep rebuilt every step from `dump()` equal to one kept, 40 steps each).
+- Runs 2026-12-20 03:06-03:12Z on this machine's RTX 6000 Ada, commit 9a9a24f (clean), none contaminated or redone.
+
+**Command.**
+```
+bash experiments/partial-update/run_G60_s2tok-partial-rr.sh            # resumable; the GPU must be free
+bash experiments/partial-update/run_G60_s2tok-partial-rr.sh metrics    # outputs/partial-update/G60/summary.json
+```
+
+**Results.**
+
+| scene | rr vs S-bf16 | rr minus random | rr minus attn | tokens reached: rr / random s0 / S-bf16 |
+|---|---|---|---|---|
+| bicycle | -0.86 | -0.37 | -0.41 | 4000 / 4000 / 4000 |
+| bonsai | -2.81 | -2.13 | -2.66 | 4000 / 4000 / 3205 |
+| counter | -1.95 | -2.12 | -0.96 | 4000 / 3932 / 2581 |
+| garden | -0.92 | -1.00 | -0.62 | 4000 / 2249 / 1856 |
+| kitchen | -2.35 | -2.28 | -2.42 | 4000 / 2323 / 1922 |
+| room | -2.80 | -3.06 | -2.31 | 4000 / 3902 / 2988 |
+| stump | +0.28 | +0.03 | +0.47 | 4000 / 4000 / 4000 |
+| median | **-1.95** | **-2.12** | -0.96 | |
+
+- **H1 is refuted**: rr trails random by a paired median of 2.12 dB, random ahead in 6 of 7; rr also fails G55's gate (median -1.95, worst -2.81 dB) and trails attention by 0.96 dB.
+- Every token went through the network (ever active 4000 in each scene) and 1000 were active at every step once the memory passed k, so the cursor was not stuck.
+- rr fills the memory to 4000 tokens in all 7 scenes, more than random (2217-4000) and the full update (1856-4000).
+- Time per step 57.6 ms (median over all steps), as the other k = 1000 arms.
+
+**What it means.**
+- Even refreshing does not explain random's lead, and neither does admitting more tokens: rr refreshes as evenly and admits more, yet loses 2 dB.
+- One difference that fits all three selectors, untested: rr's active set is a contiguous run of tokens, which come from a few consecutive photos; attention's is what the current photo sees; random's is spread over the whole scene. Only the spread sample keeps quality.
+- For the talk: the obvious scheduling policies (priority by attention, fair round robin) both lose to random sampling; the partial update's selector stays random.
+
+**Overturns.** G60's H1, that round-robin refresh matches random within 0.1 dB, is refuted (-2.12 dB).
+
+**Files.** `bench/s2tok_partial.py` (the rr selector), `bench/wholescene_step0.py` (`P-1000-rr`, check-partial), `experiments/partial-update/run_G60_s2tok-partial-rr.sh`; raw outputs under `outputs/partial-update/G60/` (untracked).
 
 ---
 
@@ -3827,3 +3928,4 @@ bash experiments/capacity/run_G58_s2tok-park.sh metrics    # outputs/capacity/G5
 | Choosing S2Tok's k active tokens by the admission head's attention beats choosing them at random, by a paired median of at least 0.1 dB (G55 H2) | G55 | Random wins by 0.38 dB (attn ahead in 3 of 7); attn beats the newest k by 1.15 dB. |
 | Attention takes 30-64 ms of an S2Tok update at a full memory (G59 prediction, from the plan) | G59 | 21.5 ms of 157.0 (14% of the GPU time against 27% of the FLOPs). |
 | S2Tok's capacity with the partial update lies within 1 of step 0's P = 11 (G56 H2) | G56 | At least 13 (the grid's top edge); the service time grew 4% under load, not the 12% P assumed. |
+| Refreshing S2Tok's active tokens in round robin matches random selection within 0.1 dB (G60 H1) | G60 | Round robin trails random by 2.12 dB (paired median, random ahead in 6 of 7) and fails G55's gate. |
