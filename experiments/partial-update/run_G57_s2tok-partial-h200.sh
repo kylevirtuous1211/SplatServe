@@ -15,6 +15,13 @@
 # else "not replicated". Reported: k = 2000's deltas; on bicycle and stump the 16k arm against P-1000-<selector> and the
 # ratio of their median time per step on the H200 (prediction <= 1.15); H200 times are not compared with the Ada's and
 # are not a capacity.
+# Revised in plan mode on 2026-12-20, after G55 chose random (the arms above were written for attn or recent):
+#   arms, 7 scenes: S-bf16, P-1000-random-s0, P-1000-random-s1, P-1000-attn, P-1000-recent, P-2000-random-s0,
+#   P-2000-random-s1; bicycle and stump: S-bf16-16k, P-1000-random-16k-s0, P-1000-random-16k-s1 (55 runs). Random is
+#   always the mean of its two seeds, as in G55.
+#   "Replicated" as registered, against Ada's +0.081 dB: the same sign and within 0.1 dB, each condition reported.
+#   Secondary, added: on the H200 attn minus random has a paired median < 0 with random ahead in at least 4 of 7 scenes
+#   (G55's refutation of H2 replicated). Prediction: both hold.
 # nano4 (skill nano4): built here from the docker image (sif), staged to /work/<user>/splatserve/_shared (SIF, S2Tok
 # source, weights, the 7 scenes' images_4), the job tree under /home|/work/<user>/splatserve/g57-partial-quality;
 # partition 8gpus, 1 GPU, 12 CPUs; smoke 30 min, main 2 array tasks of 1 h; account $G57_ACCOUNT; at most 2 GPUs at a
@@ -60,16 +67,20 @@ r_sif() { echo "$NANO_SHARED/containers/s2tok-96e8f58-$(sif_sha | cut -c1-12).si
 selector() {
   local s
   s=$("$PY" -c 'import json, sys; print(json.load(open(sys.argv[1])).get("G56_selector") or "")' "$G55/summary.json" 2> /dev/null)
-  [[ $s =~ ^(attn|recent)$ ]] || die "G55 chose no attn or recent selector (\"$s\"): G57 is registered for those only"
+  [ "$s" = random ] || die "G55's selector is \"$s\": the revised G57 is registered for random only"
   echo "$s"
 }
 pairs() {  # the (arm, scene) list, one per line
-  local sel scene
-  sel=$(selector) || exit 1
+  local scene arm
+  selector > /dev/null || exit 1
   for scene in $SCENES; do
-    for arm in S-bf16 "P-1000-$sel" P-1000-recent "P-2000-$sel"; do echo "$arm $scene"; done
-  done | awk '!seen[$0]++'
-  for scene in bicycle stump; do echo "S-bf16-16k $scene"; echo "P-1000-$sel-16k $scene"; done
+    for arm in S-bf16 P-1000-random-s0 P-1000-random-s1 P-1000-attn P-1000-recent P-2000-random-s0 P-2000-random-s1; do
+      echo "$arm $scene"
+    done
+  done
+  for scene in bicycle stump; do
+    for arm in S-bf16-16k P-1000-random-16k-s0 P-1000-random-16k-s1; do echo "$arm $scene"; done
+  done
 }
 manifest() {  # manifest <python statements on data>
   mkdir -p "$OUT/nano4"
@@ -293,17 +304,39 @@ m["smoke_ok"] = "stump" in control and abs(m["h200_minus_ada"]["stump"]) <= 0.5 
     "CHECKS_OK" in (out / "checks/partial/container.log").read_text()
 m["cross_card_ok"] = all(abs(v) <= 0.5 for v in m["h200_minus_ada"].values())
 steps = lambda arm, s: [json.loads(l)["t_ms"] for l in (out / f"runs/{arm}/{s}_r1/steps.jsonl").read_text().splitlines()]
-for arm in ("P-1000-" + sel, "P-1000-recent", "P-2000-" + sel, "S-bf16-16k", f"P-1000-{sel}-16k"):
-    d = {s: runs[f"{arm}/{s}"]["final"] - control[s] for s in control if f"{arm}/{s}" in runs}
+final = lambda arm, s: runs[f"{arm}/{s}"]["final"] if f"{arm}/{s}" in runs else None
+
+
+def q(arm, s):  # random arms are the mean of their two seeds
+    if "random" not in arm:
+        return final(arm, s)
+    pair = [final(f"{arm}-s{i}", s) for i in (0, 1)]
+    return None if None in pair else sum(pair) / 2
+
+
+for arm in ("P-1000-random", "P-1000-attn", "P-1000-recent", "P-2000-random", "S-bf16-16k", "P-1000-random-16k"):
+    d = {s: q(arm, s) - control[s] for s in control if q(arm, s) is not None}
     m[arm] = {"delta_by_scene": d, "median": statistics.median(d.values()) if d else None}
-ada_median = summary["arms"].get(f"P-1000-{sel}", {}).get("median_delta")
-h = m[f"P-1000-{sel}"]["median"]
-if h is not None and ada_median is not None and len(m[f"P-1000-{sel}"]["delta_by_scene"]) == 7:
-    m["replicated"] = (h >= 0) == (ada_median >= 0) and abs(h - ada_median) <= 0.1
-big = f"P-1000-{sel}-16k"
-if all(f"{a}/{s}" in runs for a in (big, f"P-1000-{sel}") for s in ("bicycle", "stump")):
-    m["16k_vs_4k"] = {s: runs[f"{big}/{s}"]["final"] - runs[f"P-1000-{sel}/{s}"]["final"] for s in ("bicycle", "stump")}
-    m["16k_time_ratio"] = {s: statistics.median(steps(big, s)) / statistics.median(steps(f"P-1000-{sel}", s)) for s in ("bicycle", "stump")}
+g55_arms = summary["arms"]
+ada_random = {s: (g55_arms["P-1000-random-s0"]["delta_by_scene"][s] + g55_arms["P-1000-random-s1"]["delta_by_scene"][s]) / 2
+              for s in g55_arms["P-1000-attn"]["delta_by_scene"]}
+ada_median = statistics.median(ada_random.values())
+h = m["P-1000-random"]["median"]
+if h is not None and len(m["P-1000-random"]["delta_by_scene"]) == 7:
+    m["ada_random_median"] = ada_median
+    m["same_sign"] = (h >= 0) == (ada_median >= 0)
+    m["within_0.1"] = abs(h - ada_median) <= 0.1
+    m["replicated"] = m["same_sign"] and m["within_0.1"]
+    if len(m["P-1000-attn"]["delta_by_scene"]) == 7:
+        d = {s: q("P-1000-attn", s) - q("P-1000-random", s) for s in control}
+        m["attn_minus_random"] = {"by_scene": d, "median": statistics.median(d.values()),
+                                  "random_ahead": sum(v < 0 for v in d.values())}
+        m["H2_refutation_replicated"] = m["attn_minus_random"]["median"] < 0 and m["attn_minus_random"]["random_ahead"] >= 4
+if all(q(a, s) is not None for a in ("P-1000-random-16k", "P-1000-random") for s in ("bicycle", "stump")):
+    m["16k_vs_4k"] = {s: q("P-1000-random-16k", s) - q("P-1000-random", s) for s in ("bicycle", "stump")}
+    m["16k_time_ratio"] = {s: statistics.median(steps("P-1000-random-16k-s0", s) + steps("P-1000-random-16k-s1", s))
+                           / statistics.median(steps("P-1000-random-s0", s) + steps("P-1000-random-s1", s))
+                           for s in ("bicycle", "stump")}
 print(json.dumps({k: v for k, v in m.items()}, indent=1))
 (out / "metrics.json").write_text(json.dumps(m, indent=1))
 sys.exit(3 if control and not m["cross_card_ok"] else 0)
