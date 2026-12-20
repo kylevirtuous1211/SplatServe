@@ -29,7 +29,7 @@ EVAL_SIZE = 224
 FIT_VIEWS = 16
 PAPER_REPRO_PSNR = 18.00
 RECO_PIXELS = 224 * 224
-TAU_OFFLINE = None  # the offline pipeline's tau from G61's step 0 (bench/novelty.py step0), fixed once set
+TAU_OFFLINE = 54.44  # G61 step 0 (outputs/capacity/G61/step0/step0.json, offline tau 54.435), fixed 2026-12-20
 ARMS = {
     "S-fp32": {"model": "s2tok", "precision": "fp32", "tf32": True, "cap": 4000},
     "S-bf16": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000},
