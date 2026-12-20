@@ -145,6 +145,8 @@ containers={'s2tok': {'sif': '$(n4_sif)', 'sha256': '$(n4_sif_sha)', 'docker_ima
 inputs={'s2tok_commit': '$N4_S2TOK_COMMIT', 'weights': 's2tok/s2tok_252.pt', 'scenes': '$N4_SCENES'.split(),
  'arms': '$N4_ARMS'.split(), 'sha256_manifest': '$N4_SHARED/$N4_R_SUMS'},
 shared_assets={'root': '$N4_SHARED', 'delete_after_utc': '$N4_DELETE_SHARED', 'referenced_by': ['g57-partial-quality', '$N4_JOB']},
+estimated_bytes={'outputs': 30 * 205 * 10**6, 'logs': 10**6, 'code': $(du -sb "$staging/code" | cut -f1),
+ 'basis': 'outputs: the 28 main runs and the 2 of the smoke at 0.2 GB a run, the mean of G57 S-bf16 over the 7 scenes'},
 archive_status=data.get('archive_status', 'not started'))"
   "${N4_RSYNC[@]}" "$staging/code/" "nano4:$N4_HOME/code/" &&
   "${N4_RSYNC[@]}" "$staging/code.sha256" "nano4:$N4_HOME/manifests/code.sha256" &&
