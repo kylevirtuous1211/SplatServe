@@ -81,15 +81,32 @@ EOF
   n4_ssh "mkdir -p $N4_HOME/manifests && cat > $N4_HOME/manifests/job.yaml" < "$N4_MANIFEST" || die "could not write job.yaml on nano4"
 }
 
-n4_smoke_ok() {
+n4_idle() {  # n4_idle <what waits>: dies while a job of the user named g61-* is queued or running
+  local queue
+  queue=$(n4_ssh "squeue -u $N4_U -h -o '%j'") || die "squeue on nano4 failed"
+  ! grep -q '^g61-' <<< "$queue" || die "a G61 job is queued or running: $1 waits until it ends"
+}
+
+n4_smoke_ok() {  # the smoke passed here, on the staged commit or on one whose G61 code is the same
+  local smoke staged
   grep -q GATE_CHECKS_OK "$N4_OUT/checks/gate/container.log" 2> /dev/null &&
-    python3 -c 'import json, sys; sys.exit(0 if all(json.load(open(p))["host"]["exit_code"] == 0 for p in sys.argv[1:]) else 1)' \
-      "$N4_OUT/checks/S-bf16/stump_r1/meta.json" "$N4_OUT/checks/gate/meta.json" 2> /dev/null
+    smoke=$(python3 -c 'import json, sys
+hosts = [json.load(open(p))["host"] for p in sys.argv[1:]]
+if any(h["exit_code"] != 0 for h in hosts) or len({h["commit"] for h in hosts}) != 1:
+    sys.exit(1)
+print(hosts[0]["commit"])' \
+      "$N4_OUT/checks/S-bf16/stump_r1/meta.json" "$N4_OUT/checks/gate/meta.json" 2> /dev/null) ||
+    { echo "the smoke has not passed here: fetch it first"; return 1; }
+  staged=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["staged_commit"])' "$N4_MANIFEST")
+  [ "$smoke" = "$staged" ] ||
+    git diff --quiet "$smoke" "$staged" -- bench/wholescene_step0.py bench/novelty.py experiments/capacity/g61_nano4.sh 2> /dev/null ||
+    { echo "the smoke ran on ${smoke:0:7}, and its G61 code differs from the staged ${staged:0:7}: submit a new smoke"; return 1; }
 }
 
 stage() {
   local quota scene weights staging=$N4_OUT/nano4/staging
   n4_user; n4_account; n4_socket
+  n4_idle "staging"
   git diff --quiet HEAD -- || die "the working tree has tracked changes: commit them first"
   git show HEAD:bench/wholescene_step0.py | grep -qE '^TAU_OFFLINE = [0-9.]+' || die "TAU_OFFLINE is unset in HEAD: G61's step 0 sets it first"
   [ "$(git -C third_party/S2Tok rev-parse HEAD)" = "$N4_S2TOK_COMMIT" ] || die "third_party/S2Tok is not at $N4_S2TOK_COMMIT"
@@ -150,7 +167,7 @@ submit() {  # submit smoke|main
   n4_user; n4_account; n4_socket
   python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("staged_commit") == sys.argv[2] else 1)' \
     "$N4_MANIFEST" "$(git rev-parse HEAD)" 2> /dev/null || die "the code staged and checked on nano4 is not HEAD: stage first"
-  [ "$phase" = smoke ] || n4_smoke_ok || die "the smoke job has not passed here: fetch it first"
+  [ "$phase" = smoke ] || n4_smoke_ok || die "refused main: no passed smoke on the staged code"
   queue=$(n4_ssh "squeue -u $N4_U -h -r -t PD,R,CF -o '%j|%D|%b'") || die "squeue on nano4 failed"
   grep -q '^g61-' <<< "$queue" && die "a G61 job is already queued or running"
   in_use=$(n4_gpus <<< "$queue")
@@ -287,10 +304,8 @@ score() {
 }
 
 clean() {
-  local queue
   n4_user; n4_socket
-  queue=$(n4_ssh "squeue -u $N4_U -h -o '%j'") || die "squeue on nano4 failed"
-  grep -q '^g61-' <<< "$queue" && die "a G61 job is still queued or running"
+  n4_idle "deleting the job tree"
   python3 -c 'import json, sys; d = json.load(open(sys.argv[1])); done = {c["job_id"].split("_")[0] for c in d.get("cost", [])}
 sys.exit(0 if d.get("archive_status", "").startswith("fetched and sha256-checked") and all(j["id"] in done for j in d["slurm_jobs"]) else 1)' \
     "$N4_MANIFEST" || die "fetch every G61 job before deleting its tree"
