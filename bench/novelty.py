@@ -113,14 +113,15 @@ def step0(args):
             new, _ = pairs_live(frames_of(args.kitti, 0), SEED_B)
             outside["kitti360"] = {"false_skip": float(np.mean(np.array(new) < tau)), "n": len(new)}
         if args.teleego and Path(args.teleego).is_dir():
-            files = sorted(p for p in Path(args.teleego).rglob("*") if p.suffix.lower() in (".jpg", ".jpeg", ".png"))
-            files = files[::max(1, len(files) // args.teleego_max)][: args.teleego_max]
-            thumbs = []
-            for f in files:
-                buffer = io.BytesIO()
-                Image.open(f).convert("RGB").resize((512, 288), Image.BILINEAR).save(buffer, "JPEG", quality=90)
-                thumbs.append(thumb(buffer.getvalue()))
-            new = [novelty(a, b) for a, b in zip(thumbs, thumbs[1:])]
+            new = []
+            people = sorted(p for p in Path(args.teleego).iterdir() if p.is_dir())
+            for person in people:  # 1 fps frames: each participant's first frames in a row, adjacent pairs only
+                thumbs = []
+                for f in sorted(person.glob("*.jpg"))[: args.teleego_max // len(people)]:
+                    buffer = io.BytesIO()
+                    Image.open(f).convert("RGB").resize((512, 288), Image.BILINEAR).save(buffer, "JPEG", quality=90)
+                    thumbs.append(thumb(buffer.getvalue()))
+                new += [novelty(a, b) for a, b in zip(thumbs, thumbs[1:])]
             outside["teleego"] = {"below_tau": float(np.mean(np.array(new) < tau)), "n": len(new)}
         live["out_of_sample"] = outside
     out = Path(args.out)
