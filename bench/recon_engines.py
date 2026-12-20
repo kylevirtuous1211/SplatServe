@@ -172,6 +172,7 @@ class S2TokEngine:
         self.capacity = self.model.config.gaussians_per_token * args.scene_tokens
         self.memory = type(self.model.init_memory())
         self.active, self.select = getattr(args, "active_tokens", 0), getattr(args, "select", "attn")
+        self.seed, self.scenes = getattr(args, "seed", 0), 0  # the n-th scene started here draws from seed + n
         if self.active:
             from s2tok_partial import PartialStep
             self.partial = PartialStep
@@ -194,7 +195,9 @@ class S2TokEngine:
             memory = self.memory(**fields) if fields else self.model.init_memory()
             image = frame.cuda().float().div_(255)
             if self.active:
-                step = self.partial(self.model, self.active, self.select, "bf16")
+                if not cache:
+                    self.scenes += 1
+                step = self.partial(self.model, self.active, self.select, "bf16", self.seed + self.scenes - 1)
                 step.load(cache)
                 out, memory = step(image, memory)
                 cache = step.dump()

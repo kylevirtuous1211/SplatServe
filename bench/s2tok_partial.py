@@ -11,7 +11,9 @@ Selectors pick the next step's active set from the M + K tokens after a step; th
   attn    the admission head's cross-attention weights of this frame's patches over the M scene tokens, summed over
           the patches (the frames are adjacent, so this frame's attention stands for the next one's);
   recent  the k most recently admitted tokens (the memory is append-only, so the last k rows);
-  random  k uniformly at random, from a seeded generator.
+  random  k uniformly at random, from a seeded generator;
+  rr      round robin (G60): a cursor walks the memory in order, so at a full memory every token is refreshed every
+          M / k steps.
 With k >= M every row is active and the same gather path runs, so the result equals model.step bit for bit
 (check-partial in bench/wholescene_step0.py tests this).
 """
@@ -25,9 +27,10 @@ FIELDS = ("means", "scales", "quats", "opacities", "sh")
 
 class PartialStep:
     def __init__(self, model, k, select, precision="bf16", seed=0):
-        assert select in ("attn", "recent", "random"), select
-        self.model, self.k, self.select, self.precision = model, k, select, precision
+        assert select in ("attn", "recent", "random", "rr"), select
+        self.model, self.k, self.select, self.precision, self.seed = model, k, select, precision, seed
         self.generator = torch.Generator(device="cuda").manual_seed(seed)
+        self.cursor = 0  # rr: the first token index the next step's window may start at
         self.gaussians = None  # {field: [M * 32, ...]} of every token, in token order
         self.score = None  # [M] attention of the last frame over the tokens, +inf for the tokens it admitted
         self.active = None  # [k'] sorted indices of the next step's active tokens
@@ -44,15 +47,19 @@ class PartialStep:
         return self._partial(image, memory)
 
     def dump(self):
-        """The cache as tensors under "_" keys, so the live server keeps it in the user's state beside the memory."""
+        """The cache as tensors under "_" keys, so the live server keeps it in the user's state beside the memory; the
+        generator's state and the cursor travel too, so a PartialStep rebuilt each update draws what one kept would."""
         out = {f"_g_{name}": value for name, value in self.gaussians.items()}
-        out.update(_score=self.score, _ever=self.ever_active)
+        out.update(_score=self.score, _ever=self.ever_active, _rng=self.generator.get_state(),
+                   _cursor=torch.tensor(self.cursor))
         return out
 
     def load(self, cache):
         if cache:
             self.gaussians = {name: cache[f"_g_{name}"] for name in FIELDS}
             self.score, self.ever_active = cache["_score"], cache["_ever"]
+            self.generator.set_state(cache["_rng"])
+            self.cursor = int(cache["_cursor"])
 
     def _choose(self, M):
         if self.k >= M:
@@ -64,6 +71,11 @@ class PartialStep:
         room = max(self.k - forced.numel(), 0)
         if self.select == "attn":
             pick = rest[self.score[rest].topk(min(room, rest.numel())).indices]
+        elif self.select == "rr":
+            start = int(torch.searchsorted(rest, self.cursor))
+            pick = torch.cat([rest[start:], rest[:start]])[:room]
+            if pick.numel():
+                self.cursor = int(pick[-1]) + 1
         else:
             pick = rest[torch.randperm(rest.numel(), generator=self.generator, device=rest.device)[:room]]
         return torch.cat([forced, pick]).sort().values

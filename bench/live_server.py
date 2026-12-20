@@ -1130,8 +1130,10 @@ def main():
     parser.add_argument("--active-tokens", type=int, default=0,
                         help="s2tok: run only this many scene tokens through the network each update (G56's partial "
                              "update, bench/s2tok_partial.py); 0 runs all of them")
-    parser.add_argument("--select", choices=["attn", "recent"], default="attn",
-                        help="--active-tokens: choose them by the admission head's attention or the newest")
+    parser.add_argument("--select", choices=["attn", "recent", "random"], default="attn",
+                        help="--active-tokens: choose them by the admission head's attention, the newest, or at random")
+    parser.add_argument("--seed", type=int, default=0,
+                        help="--select random: the n-th scene this server starts (the warm-up's first) draws from seed + n")
     parser.add_argument("--park", action="store_true",
                         help="s2tok: a user whose memory is full gets its last scene again, with no model step (G58)")
     parser.add_argument("--policy", choices=["rr", "wfq"], default="rr")

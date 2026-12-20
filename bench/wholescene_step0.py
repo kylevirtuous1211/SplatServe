@@ -47,6 +47,15 @@ ARMS = {
                         "select": "attn"},
     "P-1000-recent-16k": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 16000, "active": 1000,
                           "select": "recent"},
+    "P-2000-random-s0": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 2000,
+                         "select": "random", "seed": 0},
+    "P-2000-random-s1": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 2000,
+                         "select": "random", "seed": 1},
+    "P-1000-random-16k-s0": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 16000, "active": 1000,
+                             "select": "random", "seed": 0},
+    "P-1000-random-16k-s1": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 16000, "active": 1000,
+                             "select": "random", "seed": 1},
+    "P-1000-rr": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 1000, "select": "rr"},
     "R8": {"model": "recosplat", "chunk": 8},
     "R4": {"model": "recosplat", "chunk": 4},
 }
@@ -308,7 +317,9 @@ def check_partial(scene, checks, weights):
     """G55's bug checks, in one process on the scene's first 40 fed frames (252x252, bf16):
     with k >= M the partial update equals model.step bit for bit at every step (memory and Gaussians); with k = 400 < M
     and each selector, the frozen rows keep their tokens, colours and 32 Gaussians from the step before, the active
-    rows change, at most k rows are active, the score covers every token and the memory stays within its cap."""
+    rows change, at most k rows are active, the score covers every token and the memory stays within its cap; and a
+    PartialStep rebuilt every step from the one before's dump() (as the live server does) picks the same active rows
+    and writes the same memory as one kept across the steps."""
     import torch
     from s2tok_partial import FIELDS, PartialStep
     files, _, fed = scene_split(scene)
@@ -324,13 +335,22 @@ def check_partial(scene, checks, weights):
                     and all(torch.equal(getattr(ref_out.gaussians, f), getattr(out.gaussians, f)) for f in FIELDS)):
                 fail(f"k >= M: step {n} differs from model.step")
         report["k_ge_M"] = {"steps_equal": len(frames), "tokens": ref.num_tokens}
-        for select in ("attn", "recent", "random"):
+        for select in ("attn", "recent", "random", "rr"):
             step, memory, checked = PartialStep(model, k, select, "bf16"), model.init_memory(), 0
+            twin_memory, cache = model.init_memory(), None
             for n, frame in enumerate(frames, 1):
                 M = memory.num_tokens
                 tokens, colors = memory.tokens.clone(), memory.colors.clone()
                 before = {f: v.clone() for f, v in step.gaussians.items()} if step.gaussians else None
                 out, memory = step(frame, memory)
+                twin = PartialStep(model, k, select, "bf16")
+                twin.load(cache)
+                _, twin_memory = twin(frame, twin_memory)
+                cache = twin.dump()
+                if (step.active is None) != (twin.active is None) or (
+                        step.active is not None and not torch.equal(step.active, twin.active)) or not torch.equal(
+                        memory.tokens, twin_memory.tokens):
+                    fail(f"{select} step {n}: rebuilt from dump() it picks other rows or writes another memory")
                 check_s2tok_output(out, memory)
                 if memory.num_tokens > model.config.max_scene_tokens:
                     fail(f"{select}: {memory.num_tokens} tokens over the cap")
@@ -356,7 +376,7 @@ def check_partial(scene, checks, weights):
             if not checked:
                 fail(f"{select}: the memory never grew past k = {k}")
             report[select] = {"frozen_steps_checked": checked, "tokens": memory.num_tokens,
-                              "ever_active": int(step.ever_active.sum())}
+                              "ever_active": int(step.ever_active.sum()), "rebuilt_steps_equal": len(frames)}
     write_json(checks / "check_partial.json", report)
     print("CHECKS_OK", json.dumps(report))
 
