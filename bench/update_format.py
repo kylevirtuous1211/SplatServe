@@ -149,7 +149,7 @@ def decode(buffer):
         raw = np.frombuffer(buffer, dtype=np.dtype(entry["dtype"]).newbyteorder("<"), offset=base + entry["offset"],
                             count=int(np.prod(shape)))
         if "min" in entry:
-            flat = raw.reshape(shape[0], -1).astype(np.float32)
+            flat = raw.reshape(shape[0], int(np.prod(shape[1:]))).astype(np.float32)
             raw = np.asarray(entry["min"], np.float32) + flat * np.asarray(entry["step"], np.float32)
         out[entry["name"]] = (raw.astype(np.uint32) if entry["dtype"] == "uint32" else raw.astype(np.float32)).reshape(shape)
     return header, out

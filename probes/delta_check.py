@@ -7,8 +7,10 @@
      unchanged token is sent), the client's masks are the scene's, its hidden rows are 0, its visible rows are within
      half the q8 step of the message that last carried them and match the q8 decode of today's static update
      (recon_engines.static_scene) row for row. The full message's fields decode as static_scene's.
-  2. A zero-row delta (a gated or parked keyframe) changes nothing.
-  3. Server.delta_message with --delta-check passes 12 updates; a changed token it misses stops the server (exit 3).
+  2. A zero-row delta (a gated or parked keyframe) changes nothing; a delta of 0 changed tokens decodes and changes
+     nothing, and one whose 2 changed tokens show no row decodes and zeroes those tokens' rows.
+  3. Server.delta_message with --delta-check passes 12 updates, then both deltas of 2; a changed token it misses, or
+     a check that raises, stops the server (exit 3).
   4. The outbox: --delta queues every message in order and a full one replaces the queue; without it, the newest
      replaces the older unsent one, as before.
 Prints DELTA_OK. Usage (in the s2tok-live image, no --gpus): python probes/delta_check.py"""
@@ -73,6 +75,14 @@ def slots(fields):
     return (token[:, None] * G + np.arange(G))[bits]
 
 
+def hide(scene):
+    """scene with tokens 1 and 2 moved and every one of their Gaussians hidden."""
+    scene = {k: v.copy() for k, v in scene.items()}
+    scene["opacities"][G:3 * G] = EDGE / 2
+    scene["means"][G:3 * G] += 1
+    return scene
+
+
 def tolerance(header, name, values):
     step = np.asarray(next(e for e in header["fields"] if e["name"] == name)["step"], np.float32)
     return step / 2 + np.abs(values.reshape(-1, len(step))).max(axis=0, initial=0) * 4e-6 + 1e-6
@@ -131,7 +141,21 @@ empty = fmt.empty_delta({"base": STEPS, "keyframe": STEPS + 1, "gated": True})
 header, fields = fmt.decode(empty)
 assert header["kind"] == "static-delta" and header["count"] == 0 and header["base"] == STEPS and not fields
 assert fmt.apply(client, header, fields) is client
-print(f"2. zero-row delta: {len(empty)} bytes, changes nothing")
+
+for case, (now, want) in {"no changed token": (scene, []), "2 hidden tokens": (hide(scene), [1, 2])}.items():
+    rows = recon_engines.scene_rows(gaussians(now))
+    tokens = fmt.changed_tokens(rows, mirror)
+    assert tokens.tolist() == want, (case, tokens.tolist())
+    header, fields = fmt.decode(fmt.encode_rows(rows, tokens, "q8", {"base": STEPS, "keyframe": STEPS + 1})[0])
+    assert header["count"] == 0 and len(fields["token"]) == len(want), (case, header["count"])
+    after = fmt.apply(client, header, fields)
+    assert np.array_equal(after["mask"], masks(now["opacities"])), case
+    kept = np.ones(CAP * G, bool)
+    kept[[t * G + j for t in want for j in range(G)]] = False
+    for name in fmt.STATIC_FIELDS:
+        assert not after[name][~kept].any() and np.array_equal(after[name][kept], client[name][kept]), (case, name)
+print(f"2. zero-row delta: {len(empty)} bytes, changes nothing; a delta of no changed token and one of 2 hidden tokens "
+      "decode and apply")
 
 
 def result_of(scene):
@@ -147,13 +171,17 @@ server.loop = SimpleNamespace(call_soon_threadsafe=lambda function, *args: stopp
 user = live_server.User(0, None, 0.0, 1.0, None, 1.0)
 scene = fresh(40)
 for step in range(12):
+    truth = set(range(40))
     if step:
-        scene, _ = evolve(scene, step)
+        scene, truth = evolve(scene, step)
     message, flags = server.delta_message(user, result_of(scene), {"user": 0, "keyframe": step + 1})
-    assert flags == ({"full": True, "checked": True} if step == 0 else {"checked": True}), flags
+    assert flags == {"checked": True, **({"full": True} if step == 0 else {})}, flags
     assert fmt.decode(message)[0].get("base") == (None if step == 0 else step)
-old = scene
-scene, truth = evolve(scene, 12)
+for step, (now, changed) in enumerate(((scene, 0), (hide(scene), 2)), 12):
+    message, flags = server.delta_message(user, result_of(now), {"user": 0, "keyframe": step + 1})
+    assert flags == {"checked": True} and fmt.decode(message)[0]["count"] == 0, flags
+old = hide(scene)
+scene, truth = evolve(old, 14)
 result = result_of(scene)
 seen = (old["opacities"] > EDGE).reshape(-1, G)
 missed = next(t for t in sorted(truth) if t < len(seen) and (seen[t] & (scene["means"][t * G:(t + 1) * G]
@@ -161,11 +189,17 @@ missed = next(t for t in sorted(truth) if t < len(seen) and (seen[t] & (scene["m
 for name, value in result["_rows"].items():
     user.mirror[name][missed * G:(missed + 1) * G] = value[missed * G:(missed + 1) * G]
 try:
-    server.delta_message(user, result, {"user": 0, "keyframe": 13})
+    server.delta_message(user, result, {"user": 0, "keyframe": 15})
     raise AssertionError("--delta-check passed a delta that missed a changed token")
 except SystemExit as stop:
     assert stop.code == 3 and stopped and "--delta-check failed" in stopped[0][0], (stop.code, stopped)
-print(f"3. --delta-check: 12 updates pass; missing token {missed} stops the server: {stopped[0][0]}")
+try:
+    server.check_delta(user, None, b"not SSU1", None, 16)
+    raise AssertionError("a --delta-check that raised did not stop the server")
+except SystemExit as stop:
+    assert stop.code == 3 and "ValueError" in stopped[1][0], (stop.code, stopped)
+print(f"3. --delta-check: 14 updates pass; missing token {missed} stops the server: {stopped[0][0]}; so does a check "
+      f"that raises: {stopped[1][0]}")
 
 
 async def outbox():

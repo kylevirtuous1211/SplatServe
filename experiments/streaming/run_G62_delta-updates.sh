@@ -26,9 +26,9 @@
 #   0.01, as G61's runner fixed it.
 # Bug checks (exit 3): probes/delta_check.py on the CPU first; `smoke` (1 user, 30 s, --delta --delta-check: the server
 #   rebuilds each user's scene from the messages every update and stops unless it equals the update bit for bit) must
-#   pass before any live run, with every update checked and one full message; in every run the client's base check
-#   (each delta applies to the user's previous result), no traceback, no full-message flag in a control run and one
-#   full message per user in a --delta run; probes/gate_check.py before the combined arm.
+#   pass before any live run, with every update checked, one full message and no error event; in every run the
+#   client's base check (each delta applies to the user's previous result), no traceback, no full-message flag in a
+#   control run and one full message per user in a --delta run; probes/gate_check.py before the combined arm.
 #
 # Usage: bash experiments/streaming/run_G62_delta-updates.sh offline | smoke | live | combined | metrics
 set -u
@@ -59,8 +59,12 @@ out, g56 = Path(sys.argv[1]), Path(sys.argv[2])
 m = {"runs": {}}
 
 
+def events(run):
+    return list(map(json.loads, (run / "control.jsonl").read_text().splitlines()))
+
+
 def updates(run):
-    return [e for e in map(json.loads, (run / "control.jsonl").read_text().splitlines()) if e["event"] == "update"]
+    return [e for e in events(run) if e["event"] == "update"]
 
 
 shares = out / "offline/delta_share.json"
@@ -72,8 +76,9 @@ if (smoke / "contamination.txt").exists():
     every = updates(smoke)
     m["smoke"] = {"updates": len(every), "checked": sum(bool(e.get("checked")) for e in every),
                   "full": sum(bool(e.get("full")) for e in every),
-                  "failed": "DELTA_CHECK_FAILED" in (smoke / "server.log").read_text()}
-    m["smoke"]["ok"] = (not m["smoke"]["failed"] and m["smoke"]["updates"] >= 20
+                  "failed": "DELTA_CHECK_FAILED" in (smoke / "server.log").read_text(),
+                  "errors": sum(e["event"] == "error" for e in events(smoke))}
+    m["smoke"]["ok"] = (not m["smoke"]["failed"] and not m["smoke"]["errors"] and m["smoke"]["updates"] >= 20
                         and m["smoke"]["checked"] == m["smoke"]["updates"] and m["smoke"]["full"] == 1)
 for path in sorted(out.glob("live/*/n*/r*/contamination.txt")):
     run = path.parent

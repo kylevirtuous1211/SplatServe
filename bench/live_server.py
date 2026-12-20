@@ -362,16 +362,28 @@ class Server:
         message, carried = fmt.encode_rows(rows, tokens, "q8", {**pred_gs["_header"], **base, **meta})
         flags = {"full": True} if full else {}
         if self.args.delta_check:
-            self.check_delta(user, rows, message, carried)
+            self.check_delta(user, rows, message, carried, meta["keyframe"])
             flags["checked"] = True
         user.mirror = {name: value.clone() for name, value in rows.items()}
         user.sent = meta["keyframe"]
         return message, flags
 
-    def check_delta(self, user, rows, message, carried):
+    def check_delta(self, user, rows, message, carried, keyframe):
         """--delta-check: the scene rebuilt from the float rows every message carried (update_format.apply, a client's
         code) equals this update's visible rows bit for bit and its hidden ones are 0, and the message decodes to the
-        rows it carried within half its own q8 step; otherwise the server stops with exit code 3."""
+        rows it carried within half its own q8 step; otherwise, or if the check itself raises, the server stops with
+        exit code 3."""
+        try:
+            problems = self.delta_problems(user, rows, message, carried)
+        except Exception as error:
+            problems = [repr(error)]
+        if problems:
+            text = f"user {user.rank} keyframe {keyframe}: --delta-check failed: {', '.join(problems)}"
+            print(f"{time.strftime('%H:%M:%S')} DELTA_CHECK_FAILED {text}", flush=True)
+            self.loop.call_soon_threadsafe(self.stop, text)
+            raise SystemExit(3)
+
+    def delta_problems(self, user, rows, message, carried):
         import numpy as np, torch
         fmt = self.update_format
         header, decoded = fmt.decode(message)
@@ -388,11 +400,7 @@ class Server:
             tolerance = step / 2 + np.abs(want).max(axis=0, initial=0) * 4e-6 + 1e-6  # float32 rounding of min + q * step
             if not (np.abs(decoded[name].reshape(want.shape) - want) <= tolerance).all():
                 problems.append(f"{name} q8")
-        if problems:
-            text = f"user {user.rank} keyframe {header['keyframe']}: --delta-check failed: {', '.join(problems)}"
-            print(f"{time.strftime('%H:%M:%S')} DELTA_CHECK_FAILED {text}", flush=True)
-            self.loop.call_soon_threadsafe(self.stop, text)
-            raise SystemExit(3)
+        return problems
 
     def stop(self, text):
         self.broadcast({"event": "error", "msg": text})
