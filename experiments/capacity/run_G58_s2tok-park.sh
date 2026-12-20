@@ -18,6 +18,8 @@
 #   reconstruction); the control's busy share and SLO; the parked updates' busy share apart from the model's.
 # Bug checks: probes/park_check.py on the CPU first (exit 3); no parked update in the control arm.
 # Its quality cost is G55's S-bf16-freeze arm.
+# Revised in plan mode on 2026-12-20: runs only after G59's one-update-per-second calibration and G56's live
+# calibration passed.
 #
 # Usage: bash experiments/capacity/run_G58_s2tok-park.sh            (the GPU must be free; resumable)
 #        bash experiments/capacity/run_G58_s2tok-park.sh metrics    (re-derive outputs/capacity/G58/metrics.json)
@@ -82,6 +84,10 @@ EOF
 }
 
 if [ "${1:-}" = metrics ]; then report; exit; fi
+for gate in "${G59_OUT:-outputs/partial-update/G59}/metrics.json" "${G56_OUT:-outputs/partial-update/G56}/metrics.json"; do
+  "$PY" -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("calibration_ok") else 1)' "$gate" 2> /dev/null ||
+    { echo "$gate: no passed calibration: G58 waits"; exit 3; }
+done
 docker run --rm --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:$PWD:ro" -w "$PWD" "$IMAGE" \
   python -B probes/park_check.py 2>&1 | grep -q PARK_OK || { echo "probes/park_check.py failed: a bug"; exit 3; }
 for n in 10 20; do

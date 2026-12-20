@@ -18,7 +18,12 @@
 #   H1 capacity >= 9; refuted below 9.
 #   H2 the capacity is within 1 of P (step 0's); refuted otherwise.
 #   The null is G48's capacity of 5 with every token updated (same scene, protocol, card) and the same-day calibration.
-# Bug checks (exit 3): no update has more than 1000 active tokens or more than 4000 tokens; no traceback.
+# Revised in plan mode on 2026-12-20: G55 chose random, so the server runs --select random (each scene's own seed,
+# --seed 0 plus the order the server starts scenes in; the generator's state travels in the user's state); G56 runs
+# only after G59's one-update-per-second calibration passed.
+# Bug checks (exit 3): check-partial on stump first (bench/wholescene_step0.py in the s2tok image: a PartialStep
+# rebuilt every update from the last one's dump() picks the same rows as one kept, for every selector); no update has
+# more than 1000 active tokens or more than 4000 tokens; no traceback.
 # Reported, not criteria: the share of updates with a full memory (under 80% scopes the capacity to "not all full"),
 # egress, GPU memory per user, loop busy; two runs of G51's admission check with --service-floor t, 10 users offered
 # (admitted against floor(0.89 / t)), for the demo's settings.
@@ -38,6 +43,9 @@ K=1000
 DATA=$(realpath -m "${MIPNERF360:-$HOME/datasets/mipnerf360/360_v2}")
 IMAGE=${S2TOK_LIVE_IMAGE:-s2tok-live:96e8f58}
 CLIENT=(--video "$DATA/$SCENE/images_4" --frames 0 --bounce --offset 7)
+G59=${G59_OUT:-outputs/partial-update/G59}
+WEIGHTS_DIR=$(realpath third_party/weights)
+S2TOK=$(realpath -m third_party/S2Tok)
 source bench/live_lib.sh
 
 report() {
@@ -123,6 +131,15 @@ case ${1:-} in
   metrics) report; exit ;;
   step0)
     [ -n "$SELECT" ] || { echo "G55 chose no selector (its gate did not pass, or it has not run): G56 does not run"; exit 0; }
+    "$PY" -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1]))["calibration_ok"] else 1)' "$G59/metrics.json" 2> /dev/null ||
+      { echo "G59's calibration has not passed: G56 waits"; exit 3; }
+    checks=$(realpath -m "$OUT/checks")
+    mkdir -p "$checks"
+    docker run --rm --gpus all --network none --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/bench:$PWD/bench:ro" \
+      -v "$DATA:$DATA:ro" -v "$S2TOK:$S2TOK:ro" -e PYTHONPATH="$S2TOK" -v "$WEIGHTS_DIR/s2tok:$WEIGHTS_DIR/s2tok:ro" \
+      -v "$checks:$checks" s2tok:96e8f58 python -B "$PWD/bench/wholescene_step0.py" check-partial "$DATA/stump" "$checks" \
+      "$WEIGHTS_DIR" > "$checks/check_partial.log" 2>&1
+    grep -q CHECKS_OK "$checks/check_partial.log" || { echo "check-partial failed: read $checks/check_partial.log"; exit 3; }
     SERVER_ARGS="" measure "$OUT/step0/calibration" 1 100 "${CLIENT[@]}" || exit 1
     report > /dev/null || exit 3
     [ "$(value calibration_ok)" = True ] || { echo "calibration outside 155-159 ms: $(value calibration_ms)"; exit 3; }
