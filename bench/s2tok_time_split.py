@@ -11,8 +11,10 @@ Writes <out>/step0.json with every sample and the medians.
 profile <images> <out>: for each cap in --caps, fill the memory, time --steps updates as the service pass does, then
 run --steps more under torch.profiler with each part of the network inside a record_function, and attribute every GPU
 kernel and copy to the innermost part that launched it. "attention" is every kernel whose name holds flash, fmha, sdpa
-or softmax, plus everything the admission head's two MultiheadAttention modules launch. Idle is an update's wall time
-less the union of its GPU intervals. Writes <out>/profile.json (per-update sums, medians) and one trace per cap.
+or softmax, plus everything the admission head's two MultiheadAttention modules launch. Idle is the unprofiled
+update's median time less the profiled updates' median GPU busy time (the union of their GPU intervals); the profiled
+wall time less GPU busy is kept too, but the profiler's own CPU overhead inflates it. Writes <out>/profile.json
+(per-update sums, medians) and one trace per cap.
 """
 import argparse, dataclasses, io, json, re, statistics, sys, time
 from pathlib import Path
@@ -166,6 +168,7 @@ def attribute(trace):
               if e.get("cat") in ("cuda_runtime", "cuda_driver") and "correlation" in e.get("args", {})}
     spans = sorted((e["ts"], e["ts"] + e["dur"], e["name"]) for e in events if e.get("cat") == "user_annotation")
     updates = [(a, b) for a, b, name in spans if name == "update"]
+    within = [[(x, y, name) for x, y, name in spans if a <= x and y <= b and name != "update"] for a, b in updates]
     gpu = [e for e in events if e.get("cat") in ("kernel", "gpu_memcpy", "gpu_memset")]
     rows = [{"wall": (b - a) / 1000, "parts": {}, "attention": 0.0, "HtoD": 0.0, "DtoH": 0.0, "busy": []}
             for a, b in updates]
@@ -176,7 +179,7 @@ def attribute(trace):
         u = next((n for n, (a, b) in enumerate(updates) if a <= t <= b), None)
         if u is None:
             continue
-        inside = [(b - a, name) for a, b, name in spans if a <= t <= b and name != "update"]
+        inside = [(b - a, name) for a, b, name in within[u] if a <= t <= b]
         part = min(inside)[1] if inside else "other"
         ms, row = e["dur"] / 1000, rows[u]
         row["parts"][part] = row["parts"].get(part, 0.0) + ms
@@ -250,6 +253,7 @@ def profile(args):
             med[key] = statistics.median(r[key] for r in rows)
         med["service_plain"] = 1000 * statistics.median(plain)
         med["service_profiled"] = 1000 * statistics.median(service)
+        med["idle_unprofiled"] = med["service_plain"] - med["gpu_busy"]
         result["caps"][str(cap)] = {"fill_updates": index - 2 * args.steps, "updates": rows, "median_ms": med}
         print(f"cap {cap}:", {k: round(v, 1) for k, v in med.items()}, flush=True)
     (out / "profile.json").write_text(json.dumps(result, indent=1))
