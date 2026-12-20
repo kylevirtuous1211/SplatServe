@@ -351,9 +351,9 @@ class Server:
                                            {**{key: header[key] for key in ("tokens", "active") if key in header}, **flags})
 
     def delta_message(self, user, pred_gs, meta):
-        """G62's --delta, on the GPU thread: (the message, its update event's extra keys). A full message when the
-        user holds no scene from this server (a join, reset, restore or migration), else a static-delta of the tokens
-        whose rows changed since its last message."""
+        """G62's --delta, on the GPU thread: (the message, its update event's extra keys, with changed: the tokens it
+        carries). A full message when the user holds no scene from this server (a join, reset, restore or migration),
+        else a static-delta of the tokens whose rows changed since its last message."""
         fmt = self.update_format
         rows = pred_gs.pop("_rows")
         full = user.mirror is None or len(rows["opacity"]) < len(user.mirror["opacity"])
@@ -361,6 +361,7 @@ class Server:
         base = {} if full else {"base": user.sent}
         message, carried = fmt.encode_rows(rows, tokens, "q8", {**pred_gs["_header"], **base, **meta})
         flags = {"full": True} if full else {}
+        flags["changed"] = len(rows["opacity"]) // fmt.PER_TOKEN if full else int(tokens.numel())
         if self.args.delta_check:
             self.check_delta(user, rows, message, carried, meta["keyframe"])
             flags["checked"] = True

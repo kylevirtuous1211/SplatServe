@@ -9,8 +9,8 @@
      (recon_engines.static_scene) row for row. The full message's fields decode as static_scene's.
   2. A zero-row delta (a gated or parked keyframe) changes nothing; a delta of 0 changed tokens decodes and changes
      nothing, and one whose 2 changed tokens show no row decodes and zeroes those tokens' rows.
-  3. Server.delta_message with --delta-check passes 12 updates, then both deltas of 2; a changed token it misses, or
-     a check that raises, stops the server (exit 3).
+  3. Server.delta_message with --delta-check passes 12 updates, then both deltas of 2, each with its changed tokens
+     in its update event; a changed token it misses, or a check that raises, stops the server (exit 3).
   4. The outbox: --delta queues every message in order and a full one replaces the queue; without it, the newest
      replaces the older unsent one, as before.
 Prints DELTA_OK. Usage (in the s2tok-live image, no --gpus): python probes/delta_check.py"""
@@ -175,11 +175,11 @@ for step in range(12):
     if step:
         scene, truth = evolve(scene, step)
     message, flags = server.delta_message(user, result_of(scene), {"user": 0, "keyframe": step + 1})
-    assert flags == {"checked": True, **({"full": True} if step == 0 else {})}, flags
+    assert flags == {"checked": True, "changed": len(truth), **({"full": True} if step == 0 else {})}, flags
     assert fmt.decode(message)[0].get("base") == (None if step == 0 else step)
 for step, (now, changed) in enumerate(((scene, 0), (hide(scene), 2)), 12):
     message, flags = server.delta_message(user, result_of(now), {"user": 0, "keyframe": step + 1})
-    assert flags == {"checked": True} and fmt.decode(message)[0]["count"] == 0, flags
+    assert flags == {"checked": True, "changed": changed} and fmt.decode(message)[0]["count"] == 0, flags
 old = hide(scene)
 scene, truth = evolve(old, 14)
 result = result_of(scene)

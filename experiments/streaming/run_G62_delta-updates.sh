@@ -20,7 +20,9 @@
 #   H8 (capacity unchanged): both --delta runs at N = 13 and both control runs at N = 13 pass G34's SLO; refuted if a
 #      --delta run fails while both controls pass, and then the delta's encoding cost (loop busy against the control)
 #      is reported; undecided if a control fails.
-#   Reported, not judged: the bytes per delta, the full messages per run (one per user expected), loop busy.
+#   Reported, not judged: the bytes per delta, the full messages per run (one per user expected), loop busy, and beside
+#   H6 each --delta run's live changed share, the median over its updates with at least 4000 tokens of the tokens a
+#   message carries / tokens.
 # Combined (optional, cut first: `combined`, or `live` with G62_COMBINED=1): --novelty TAU --delta at N = 20 with
 #   --hold 0.5, two repeats, egress only; TAU is G61's live tau (outputs/capacity/G61/step0/step0.json) rounded to
 #   0.01, as G61's runner fixed it.
@@ -97,6 +99,9 @@ for path in sorted(out.glob("live/*/n*/r*/contamination.txt")):
     r.update(full_messages=len(full), delta_bytes_p50=pct(deltas, .5), delta_bytes_p95=pct(deltas, .95),
              delta_bytes_mean=statistics.mean(deltas) if deltas else None,
              zero_row=sum(bool(e.get("gated") or e.get("parked")) for e in every))
+    if arm != "control":
+        r["changed_share_p50"] = pct([e["changed"] / e["tokens"] for e in every if e.get("tokens", 0) >= 4000], .5)
+        m.setdefault("changed_share_p50", {})[f"{arm}/n{n}/{run.name}"] = r["changed_share_p50"]
     m["runs"].setdefault(arm, {}).setdefault(n, {})[run.name] = r
 runs = m["runs"]
 both = lambda arm, n, ok: (lambda reps: len(reps) == 2 and all(ok(r) for r in reps.values()))(runs.get(arm, {}).get(n, {}))
