@@ -667,8 +667,8 @@ class Server:
                 user.task.cancel()
             with self.cond:
                 self.jobs.pop(rank, None)
-            # on the GPU thread, after any update in flight writes it back; the User itself waits for the cyclic gc
-            self.on_gpu(lambda: setattr(user, "previous", None))
+            # on the GPU thread, after any update in flight writes them back; the User itself waits for the cyclic gc
+            self.on_gpu(lambda: vars(user).update(previous=None, mirror=None, check=None))
             del self.users[rank]
             self.broadcast({"event": "left", "rank": rank, "migrated": user.state == "migrated"})
             print(f"{time.strftime('%H:%M:%S')} user {rank} left ({len(self.users)} in service)", flush=True)
@@ -715,6 +715,7 @@ class Server:
             def to_host():
                 torch = self.engine.torch
                 user.previous = tensors_to(user.previous, "cpu")
+                user.mirror = user.check = None  # G62: the next message after a resume is full
                 torch.cuda.empty_cache()
                 return torch.cuda.memory_allocated()
             await self.on_gpu(to_host)
