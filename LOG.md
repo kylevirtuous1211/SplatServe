@@ -3874,6 +3874,140 @@ bash experiments/partial-update/run_G60_s2tok-partial-rr.sh metrics    # outputs
 
 ---
 
+## G61 - A novelty gate that reads only the uploaded JPEG lets the same server serve 20 S2Tok users and 30 StreamSplat users holding still half the time, where without it both fail the SLO, and costs nothing when nobody pauses (0 updates gated at 13 S2Tok users); offline it also protects S2Tok's quality, since feeding it a held phone's repeats costs a median 0.35 dB that the gate gives back, while a threshold 4x too loose loses 1.48 dB
+
+**Question.**
+When a user's phone is held still, the next keyframe shows nothing new, so running the model on it is wasted.
+Can a gate that reads only the upload, never the model, tell a held phone from a new view, skip the model for it (sending the last result again) and turn the saved time into users, on two different models?
+Park (G58) is the S2Tok-only special case: it needs a full memory and reads the model's state.
+
+**Setup.**
+- Lane: exploratory; registered in plan mode on 2026-12-20 (Taipei, the model-agnostic plan), the threshold rule, splits and hypotheses fixed in the runner's header before any run.
+- `bench/novelty.py`: the novelty of an upload is the largest cell difference (grey levels) between 32x18 grey thumbnails of it and of the user's last frame that ran the model; the server (`--novelty tau`) computes it on the decoder thread and, below tau, rewrites the last result's header (gated) instead of running the model.
+- A held phone's repeat: `novelty.jitter_jpeg`, up to 1 px of shift, noise of 2 grey levels and a JPEG re-encode, seeded; `live_client --hold 0.5` sends each photo, then one jittered repeat of it.
+- Step 0 (CPU): tau from the calibration scenes bicycle, garden, room (seed 1) as the geometric mean of the repeats' 99th percentile and the new views' 1st percentile, separately for the offline (252x252 square) and live (client JPEG) pipelines, then fixed in the code; H1 (at most 1% of new views below tau) and H1b (at least 90% of repeats below tau) judged on the held-out scenes bonsai, counter, kitchen, stump (seed 2); false skips reported on DAVIS 2017 val at 1 Hz and KITTI-360, and the share below tau on teleego's 1 fps egocentric frames.
+- Offline (nano4 H200, G55's harness): `S-bf16` (same job), `S-bf16-h3` (each photo fed 4 times, 3 of them jittered, no gate), `S-bf16-h3-gate` (the same stream, gate at the offline tau), `S-bf16-gate4` (no repeats, tau x 4), 7 scenes.
+  H2: h3-gate minus h3 has a median >= -0.3 dB and a worst >= -1.0 dB.
+- Live (Ada): G48/G56's protocol and S2Tok server (partial update, random 1000), two repeats each, interleaved: control and gate at N = 20 with `--hold 0.5`, and at N = 13 with `--hold 0`; then the StreamSplat live server (G34: 20 users pass, 23 and 24 fail) with control and gate at N = 30 with `--hold 0.5`.
+  H3: S2Tok's gate at N = 20 passes both repeats and its control fails both. H4: at N = 13 without pauses the gate marks under 1% of updates gated and passes both repeats (undecided if the control fails). H5: the same as H3 for StreamSplat at N = 30.
+- Bug checks, passed: `probes/gate_check.py` (the gate's rule; stump's repeats all below tau, its adjacent photos all above); no gated update in a control run; the nano4 smoke (`check-gate` on stump: tau 0 reproduces `S-bf16` bit for bit at 18 snapshots, 120 of 120 identical repeats skipped, 0 of 40 photos skipped); every gate row skipped exactly when its novelty was below its tau; `S-bf16-h3-gate` equals `S-bf16` bit for bit in the 6 scenes where all repeats and no photo were skipped (kitchen skipped one photo, so not applicable); the H200's `S-bf16` on stump equals G57's run bit for bit.
+- Runs 2026-12-20: step 0 on this machine's CPU; live 03:29-04:13Z on its RTX 6000 Ada at commit 3a48ffe (clean in all 12 runs, none contaminated or redone); offline on nano4 jobs 1072980 (smoke, 72 s) and 1072985 (2 tasks, 9.1 and 8.2 min) at commit b77c070: 0.31 GPU hours, 18.5 SU on GOV115166, the job tree deleted after the checked fetch; scored on the Ada with G43's scorer.
+
+**Command.**
+```
+bash experiments/capacity/run_G61_novelty-gate.sh step0
+bash experiments/capacity/run_G61_novelty-gate.sh live          # then streamsplat; the GPU must be free
+G61_NANO_USER=<user> G61_ACCOUNT=<account> bash experiments/capacity/run_G61_novelty-gate.sh stage   # submit smoke, fetch, submit main, fetch, score, clean
+bash experiments/capacity/run_G61_novelty-gate.sh metrics       # outputs/capacity/G61/metrics.json
+bash experiments/capacity/run_G61_novelty-gate.sh report_offline   # outputs/capacity/G61/offline/metrics.json
+```
+
+**Results.**
+Step 0:
+
+| pipeline | repeats p99 | new views p1 | tau | held-out false skips | held-out repeats skipped |
+|---|---|---|---|---|---|
+| live (client JPEG) | 22.1 | 70.9 | **39.58** | 0.11% (1 of 932) | 100% |
+| offline (252x252) | 38.0 | 78.0 | **54.44** | 0.12% (1 of 814) | 100% |
+
+- **H1 and H1b hold** in both pipelines; out of sample, 0 of 71 DAVIS keyframe pairs and 0 of 63 KITTI-360 pairs fall below the live tau; 27% of teleego's adjacent 1 fps egocentric frames do.
+
+Live (worst p95 in s, both repeats):
+
+| model, load | arm | SLO | worst p95 | gated | loop busy | drops | egress (Mbit/s) |
+|---|---|---|---|---|---|---|---|
+| S2Tok, 20 users, `--hold 0.5` | control | fail / fail | 1.06 / 1.07 | 0 | 0.98 | 1154 / 1158 | 190 / 188 |
+| | **gate** | **pass / pass** | 0.47 / 0.52 | 0.50 | 0.73 | 0 | 276 / 277 |
+| S2Tok, 13 users, no pauses | control | pass / pass | 0.31 / 0.31 | 0 | 0.95 | 0 | 179 |
+| | gate | pass / pass | 0.32 / 0.32 | **0.00** | 0.95 | 0 | 179 / 180 |
+| StreamSplat, 30 users, `--hold 0.5` | control | fail / fail | 1.04 / 1.06 | 0 | 0.97 | 1693 / 1709 | 327 / 326 |
+| | **gate** | **pass / pass** | 0.42 / 0.44 | 0.50 | 0.71-0.72 | 0 | 477 / 480 |
+
+- **H3, H4 and H5 hold**: the gate skips exactly the half of the uploads that are repeats, turns the saved model time into users on both servers, and gates no update when nobody pauses.
+- Egress rises with the gate (276 against 190 Mbit/s for S2Tok), because every gated keyframe resends the whole scene; G62's deltas take it to 40 Mbit/s.
+
+Offline (Final PSNR, dB):
+
+| scene | h3 minus S-bf16 (repeats, no gate) | h3-gate minus h3 | gate4 minus S-bf16 | gate4 photos skipped |
+|---|---|---|---|---|
+| bicycle | -1.56 | +1.56 | -1.04 | 56% |
+| bonsai | -0.37 | +0.37 | -3.64 | 97% |
+| counter | -0.21 | +0.21 | -1.59 | 96% |
+| garden | -0.35 | +0.35 | -4.94 | 99% |
+| kitchen | -0.40 | +0.41 | -1.38 | 99% |
+| room | +0.08 | -0.08 | -1.48 | 97% |
+| stump | +0.02 | -0.02 | -0.31 | 88% |
+| median | -0.35 | **+0.35** | **-1.48** | |
+
+- **H2 holds**: with the gate, a stream with repeats scores a median 0.35 dB above the same stream without it (worst -0.08); h3-gate skipped all repeats and no photo (kitchen one), so it rebuilt `S-bf16`'s scene bit for bit in six scenes.
+- Feeding S2Tok a held phone's repeats is not free: a median -0.35 dB and -1.56 on bicycle, without the gate.
+- A threshold 4 times too loose skips 56-99% of the new photos and loses a median 1.48 dB (worst -4.94): the gate's value rests on tau staying between the two distributions.
+
+**What it means.**
+- A gate that looks only at the uploaded frames saves the model whenever a user pauses, on S2Tok and on StreamSplat alike: the first technique in this project measured on two models with one switch.
+- For S2Tok it also protects quality: today's server degrades a scene when the user holds still (repeats cost 0.35 dB), and the gate stops that.
+- How much it buys depends on how often real users pause; the 50% here is injected, and teleego's egocentric video suggests about a quarter of 1 fps frames repeat (one dataset, not phone scans).
+
+**Overturns.** Nothing.
+
+**Files.** `bench/novelty.py`, `bench/live_server.py` (`--novelty`, `Server.gated`), `probes/live_client.py` (`--hold`), `probes/gate_check.py`, `bench/wholescene_step0.py` (`GateStep`, the hold and gate arms, `check-gate`, `TAU_OFFLINE`), `experiments/capacity/run_G61_novelty-gate.sh`, `experiments/capacity/g61_nano4.sh`; raw outputs under `outputs/capacity/G61/` (untracked).
+
+---
+
+## G62 - Sending S2Tok users only the tokens that changed cuts egress at 10 users from 137.5 to 37.0 Mbit/s (0.27x) and leaves the capacity of 13 untouched, since with the partial update a quarter of the tokens change per keyframe; with the novelty gate as well, 20 half-paused users take 40 Mbit/s instead of G61's 276
+
+**Question.**
+S2Tok resends each user's whole scene every keyframe: 1.75 MB per update, 179 Mbit/s at 13 users (G56).
+With the partial update only the active tokens and the newly admitted ones change, and the rest keep their Gaussians bit for bit (G55's check-partial), so how much does sending only the changed tokens save, and does it cost the GPU anything?
+This is the partial update's companion on the network: it needs Gaussians that survive between updates, which StreamSplat's per-view updates and S2Tok's full update do not have.
+
+**Setup.**
+- Lane: exploratory; registered in plan mode on 2026-12-20 (Taipei, the model-agnostic plan), server side only (no viewer change).
+- `bench/update_format.py`'s `static-delta` kind and `--delta` on the live server (s2tok only, off by default; today's messages byte-identical with it off): rows are numbered token x 32 + j, the memory being append-only; a delta carries the changed tokens' indices, a visibility mask per token (the server's float rule, opacity > 1/255) and only the visible rows, q8 with ranges of its own, and the keyframe it applies to (`base`); the first message to a user is a full one with the masks; gated or parked keyframes send a zero-row delta; the outbox is first-in first-out in delta mode; restore and suspend restart the chain with a full message.
+- H6 (CPU, from G55's and G57's steps.jsonl): on bicycle, bonsai and stump, after the memory is full, the median of each scene's median changed share ((active + admitted) / tokens) is at most 0.5; predicted 0.25-0.30.
+- Live: G48/G56's protocol and server (stump, 180 s, admission off with margin 100, `--active-tokens 1000 --select random`), arms interleaved in one session with two repeats each: `--delta` at N = 10, `--delta` at N = 13, control at N = 13.
+  - H7: both `--delta` runs at N = 10 send at most 0.6 x G56's 137.5 Mbit/s; predicted 45-60.
+  - H8: both `--delta` runs and both controls at N = 13 pass G34's SLO; refuted if a delta run fails while both controls pass.
+  - Optional combined arm: `--novelty 39.58 --delta`, N = 20, `--hold 0.5`, two repeats, egress reported.
+- Bug checks, passed: `probes/delta_check.py` on the CPU (synthetic memories: only changed or new tokens sent, the client copy within each message's q8 step / 2, the zero-row delta, a Gaussian crossing 1/255, restore); the smoke run (1 user, 30 s, `--delta --delta-check`): the server rebuilt each user's scene from the deltas alone and found it bit for bit equal to the update at all 29 updates, one full message, no error event; in every run the client checked that each delta's base is the keyframe before.
+- Runs 2026-12-20 04:17-04:49Z on this machine's RTX 6000 Ada, commit b77c070 (clean in all 9 runs), every run clean by G34's rule (one GPU process, CPU 3.1-3.6% busy).
+
+**Command.**
+```
+bash experiments/streaming/run_G62_delta-updates.sh offline    # H6 on the CPU
+bash experiments/streaming/run_G62_delta-updates.sh smoke      # the bit-exact chain check; the GPU must be free
+bash experiments/streaming/run_G62_delta-updates.sh live
+bash experiments/streaming/run_G62_delta-updates.sh combined
+bash experiments/streaming/run_G62_delta-updates.sh metrics    # outputs/streaming/G62/metrics.json
+```
+
+**Results.**
+- **H6 holds**: 0.25 in G55's (Ada) and G57's (H200) runs alike; with the full update the share is 1.0.
+
+| arm | N | egress (Mbit/s), r1 / r2 | message p50 | worst p95 (s) | loop busy | service p50 (ms) | SLO |
+|---|---|---|---|---|---|---|---|
+| `--delta` | 10 | **37.0 / 37.1** | 447 KB | 0.13 / 0.13 | 0.71 | 71.6 | pass / pass |
+| `--delta` | 13 | 48.2 / 48.1 | 451 KB | 0.31 / 0.31 | 0.95 | 74.2-74.4 | pass / pass |
+| control | 13 | 179.6 / 179.5 | 1.76 MB | 0.32 / 0.32 | 0.95 | 74.2-74.3 | pass / pass |
+| gate + delta, `--hold 0.5` | 20 | 40.1 / 40.0 | 341 KB | 0.52 / 0.59 | 0.72 | 60.3-60.4 | pass / pass |
+
+- **H7 holds**: 0.27x of G56's egress at 10 users (37.0 and 37.1 against 137.5 Mbit/s), better than the predicted 45-60.
+- **H8 holds**: at 13 users the deltas pass as the control does, at the same loop busy (difference -0.0002) and service time; the encoding costs nothing measurable.
+- Measured live, a message carries 0.25 of the memory's tokens (the median over updates with a full memory, every delta run).
+- Each user gets one full message (its first) and deltas after it; GPU memory stays 12.1-12.5 GB.
+- Gate and delta together: 20 users holding still half the time take 40 Mbit/s, against 276-277 Mbit/s with the gate alone (G61), since a gated keyframe now costs a 104-byte zero-row delta.
+
+**What it means.**
+- With the partial update, a whole-scene stream costs each user about 3.7 Mbit/s instead of 13.8, so the network stops being the next limit before the GPU's 13 users.
+- It is not model-agnostic: it needs Gaussians that survive between updates; StreamSplat's per-view updates are new Gaussians each time (1.0 by construction, not measured), and so is S2Tok's full update (H6's 1.0).
+- The browser's apply time for a delta was not measured (the viewer was not changed); the demo keeps sending full updates.
+
+**Overturns.** Nothing.
+
+**Files.** `bench/update_format.py` (`static-delta`), `bench/live_server.py` (`--delta`, `--delta-check`), `bench/recon_engines.py` (unfiltered rows under `--delta`), `probes/live_client.py` (the base check), `probes/delta_check.py`, `bench/delta_share.py`, `docs/update-format.md`, `experiments/streaming/run_G62_delta-updates.sh`; raw outputs under `outputs/streaming/G62/` (untracked).
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
