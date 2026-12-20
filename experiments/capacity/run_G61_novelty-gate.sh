@@ -132,7 +132,13 @@ case ${1:-} in
     need_tau; gate_check
     arm_pair streamsplat 30 0.5 hold
     report; echo "G61 streamsplat done" ;;
-  stage|submit|fetch|score|clean|report_offline) "$@" ;;
+  stage)  # the offline half's CPU checks first: the hold plan, the jitter seeds, GateStep's rule, the nano4 guards
+    docker run --rm --network none --cpus 2 -e OMP_NUM_THREADS=2 --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$ROOT:$ROOT:ro" \
+      -v "$DATA:$DATA:ro" -w "$ROOT" s2tok:96e8f58 python -B probes/gate_offline_check.py 2>&1 | grep -q GATE_OFFLINE_OK ||
+      { echo "probes/gate_offline_check.py failed"; exit 3; }
+    bash probes/g61_nano4_check.sh 2>&1 | grep -q G61_NANO4_OK || { echo "probes/g61_nano4_check.sh failed"; exit 3; }
+    stage ;;
+  submit|fetch|score|clean|report_offline) "$@" ;;
   node) node "${2:?smoke or main}" ;;
   *) echo "usage: $0 step0 | live | streamsplat | metrics | stage | submit smoke|main | fetch | score | clean | report_offline"; exit 1 ;;
 esac
