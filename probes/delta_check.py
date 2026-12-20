@@ -13,8 +13,9 @@
      in its update event; a changed token it misses, or a check that raises, stops the server (exit 3).
   4. The outbox: --delta queues every message in order and a full one replaces the queue; without it, the newest
      replaces the older unsent one, as before.
+  5. A snapshot restore under --delta drops the queued deltas and the user's mirror, then sends the picture.
 Prints DELTA_OK. Usage (in the s2tok-live image, no --gpus): python probes/delta_check.py"""
-import argparse, asyncio, collections, sys
+import argparse, asyncio, collections, sys, tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -240,4 +241,29 @@ got = asyncio.run(outbox())
 assert got[False] == ([1, 4, 5, 8], [2, 3, 6, 7], [1, 2, 3, 4, 5, 6, 7, 8]), got[False]
 assert got[True] == ([1, 2, 3, 4, 5, 8], [6, 7], [1, 8]), got[True]
 print(f"4. outbox: latest wins sends {got[False][0]}, --delta sends {got[True][0]} (6, 7 replaced by the full 8)")
+
+
+async def restore(snapshots):
+    server = live_server.Server.__new__(live_server.Server)
+    server.args = argparse.Namespace(delta=True, snapshots=snapshots, model="s2tok")
+    server.engine, server.update_format = SimpleNamespace(torch=torch), fmt
+    server.on_gpu = lambda function: asyncio.sleep(0, function())
+    events, sent = [], []
+    server.broadcast = lambda event, binary=None: events.append(event)
+
+    async def send(message):
+        sent.append(message)
+    user = live_server.User(0, SimpleNamespace(send=send), 0.0, 1.0, None, 1.0)
+    user.state, user.mirror, user.outbox = "suspended", {}, collections.deque([(2, b"2"), (3, b"3")])
+    picture = fmt.encode_rows(recon_engines.scene_rows(gaussians(scene)), None, "q8", {"user": 0, "keyframe": 1})[0]
+    torch.save({"previous": {}, "ssu": picture, "meta": {"model": "s2tok"}}, Path(snapshots, "a.pt"))
+    await server.restore(user, "a")
+    drops = [e["keyframe"] for e in events if e["event"] == "drop"]
+    assert drops == [2, 3] and not user.outbox and user.mirror is None, (drops, user.outbox, user.mirror)
+    assert len(sent) == 1 and fmt.decode(sent[0])[0]["restored"] == "a", sent
+    return drops
+
+
+with tempfile.TemporaryDirectory() as snapshots:
+    print(f"5. restore: drops the queued deltas {asyncio.run(restore(snapshots))} and the mirror, sends the picture")
 print("DELTA_OK")

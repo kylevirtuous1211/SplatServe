@@ -96,3 +96,5 @@ Two extra fields carry the row names, both `uint32` and stored before the Gaussi
   It changes nothing but moves `base` on.
 - The server queues these messages in order and never drops one, and a full message replaces any still queued.
   A delta whose `base` is not the client's last keyframe is a protocol error.
+- A snapshot restore drops the deltas still queued and sends the snapshot's picture at once: the session's last full message, with `"keyframe": -1` and `"restored"`.
+  That message is outside the chain: no delta applies to it, and the next message is full.

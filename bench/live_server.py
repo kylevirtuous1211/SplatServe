@@ -545,9 +545,7 @@ class Server:
         user.last_message = message
         if extra.get("full"):  # it replaces every delta still queued
             user.last_full = message
-            for old, _ in user.outbox:
-                self.broadcast({"event": "drop", "rank": user.rank, "keyframe": old, "stage": "send"})
-            user.outbox.clear()
+            self.drop_outbox(user)
         user.releases[keyframe] = release
         for old in [k for k in user.releases if k < keyframe - 30]:
             del user.releases[old]
@@ -558,6 +556,11 @@ class Server:
             return
         user.outbox.append((keyframe, message))
         asyncio.ensure_future(self.sender(user))
+
+    def drop_outbox(self, user):
+        for old, _ in user.outbox:
+            self.broadcast({"event": "drop", "rank": user.rank, "keyframe": old, "stage": "send"})
+        user.outbox.clear()
 
     async def sender(self, user):
         user.sending = True
@@ -819,6 +822,8 @@ class Server:
             user.mirror = user.check = None
             return saved["ssu"]
         message = self.update_format.rewrite(await self.on_gpu(load), user=user.rank, keyframe=-1, restored=name)
+        if self.args.delta:  # the queued deltas apply to the scene the picture replaces; the next message is full
+            self.drop_outbox(user)
         user.last_message = user.last_full = message
         await self.safe_send(user.socket, message)  # the snapshot's picture, at once
         self.broadcast({"event": "restored", "rank": user.rank, "name": name}, binary=message)
