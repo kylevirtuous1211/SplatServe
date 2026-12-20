@@ -3674,6 +3674,59 @@ Medians of 20 profiled updates (ms of GPU time by part), with the unprofiled upd
 
 ---
 
+## G56 - With the partial update (1000 random scene tokens per keyframe), one RTX 6000 Ada serves at least 13 S2Tok users with full memories at one keyframe per second against G48's 5: every point of the grid passed in both repeats, 13 being its top edge (worst p95 0.32 s, nothing dropped, the loop 95% busy); an update takes 71.3 ms against 158.0, and egress reaches 179 Mbit/s
+
+**Question.**
+How many S2Tok users does one RTX 6000 Ada serve at one keyframe per second when each update runs only k = 1000 of the 4000 scene tokens through the network (G55's partial update, with G55's selector, random)?
+This is the main-table number of the Tuesday plan: what the algorithm-level change buys in users.
+
+**Setup.**
+- Lane: main table; registered in plan mode on 2026-12-20 01:30 (Taipei), revised at 09:30: the random selector (G55's registered choice) with each scene's own seed carried in the user's state, and the run gated on G59's calibration.
+- G48's protocol unchanged (`bench/live_lib.sh`): a fresh server per run, admission off with margin 100, N users 0.25 s apart walking stump's photos to the end and back, 180 s, G34's SLO (worst user's p95 at most 1 s, nothing missing) and contamination rule; the server with `--active-tokens 1000 --select random`.
+- Step 0: calibration, one user, partial update off: the median update at the cap within 155-159 ms (G48), else exit 3; then one user with the partial update: t = the median of the last 30 updates at the cap, P = floor(0.89 / (1.12 t)).
+- Grid: N = P-2 .. P+2, two repeats each, upwards, stopping after two N in a row where neither repeat passes; capacity = the largest N where both repeats pass.
+- H1: capacity >= 9; refuted below 9. H2: capacity within 1 of P; refuted otherwise. Null: G48's 5 users with every token updated (same scene, protocol, card), and the same-day calibration.
+- Bug checks, passed: check-partial on stump first (every selector; a `PartialStep` rebuilt every update from the last one's `dump()` picks the same rows and writes the same memory as one kept, 40 steps each); no update had more than 1000 active or 4000 tokens; no traceback.
+- Reported, not criteria: egress, GPU memory, loop busy, the share of updates at a full memory (94-95% in every run, so the scope is "all full"), and two runs of G51's admission check with `--service-floor` t and 10 users offered.
+- Runs 2026-12-20 01:40-02:33Z on this machine's RTX 6000 Ada, driver 595.112.07, commit 9a9a24f (clean in all 14 runs), image `s2tok-live:96e8f58`; every run clean by G34's rule (one GPU process, CPU 0.8-4.2% busy), none redone.
+
+**Command.**
+```
+bash experiments/partial-update/run_G56_s2tok-partial-capacity.sh step0      # after G55 and G59; the GPU must be free
+bash experiments/partial-update/run_G56_s2tok-partial-capacity.sh capacity
+bash experiments/partial-update/run_G56_s2tok-partial-capacity.sh metrics    # outputs/partial-update/G56/metrics.json
+```
+
+**Results.**
+- Calibration: **158.0 ms** per update at the cap with the partial update off, inside 155-159.
+- Step 0: t = **71.3 ms** (G54 predicted 69.8), 71.2 ms over the walk's second half with 1000 tokens active; P = 11.
+
+| N | worst p95 (s), r1 / r2 | median e2e p50 (s) | updates/s | service p50 (ms) | loop busy | egress (Mbit/s) | GPU memory (MiB) |
+|---|---|---|---|---|---|---|---|
+| 9 | 0.11 / 0.11 | 0.09 | 8.95 | 70.6-70.9 | 0.63-0.64 | 124 | 12,035 |
+| 10 | 0.14 / 0.14 | 0.09 | 9.90 | 71.3-72.3 | 0.71-0.72 | 137 | 12,123-12,197 |
+| 11 | 0.16 / 0.22 | 0.11 | 10.9 | 73.6-73.7 | 0.79 | 151 | 12,043-12,129 |
+| 12 | 0.32 / 0.31 | 0.11 | 11.9 | 74.0 | 0.87 | 165 | 12,307 |
+| 13 | 0.32 / 0.32 | 0.12-0.13 | 12.8 | 74.3-74.4 | 0.95 | 179 | 12,155 |
+
+- Every run passed the SLO with nothing dropped or missing, so **capacity = 13, the top edge of the registered grid**: a lower bound, not a measured limit.
+  At 13 the loop is 95% busy; 14 users at the measured 74.4 ms would need 104% of it (an estimate; 14 was not run).
+- **H1 holds** (at least 13 against 9). **H2 is refuted**: the capacity is at least 2 above P = 11; the 12% slowdown under load that P assumes (G48) was 4% here (71.3 to 74.4 ms).
+- Against the null: 13 users against G48's 5 on the same card, scene and protocol, 2.6x.
+- GPU memory stays about 12 GB for all users together (one model in one process); each update is about 1.75 MB, so egress grows 13.8 Mbit/s per user.
+- Admission check (reported): with `--service-floor 0.0713` the server admitted all 10 users offered, and all 10 met the SLO (worst p95 0.14 s) in both runs.
+
+**What it means.**
+- Sending a random quarter of the scene tokens through the network per keyframe takes S2Tok from 5 to at least 13 users per GPU at one keyframe per second with full scenes, at a median quality change of +0.08 dB on G55's seven scenes (worst -0.68).
+- The service time hardly grows with load (71 to 74 ms), unlike the full update's 12% (G48), so the admission price t is close to what the GPU delivers; a floor of 0.0713 s admits floor(0.89 / 0.0713) = 12 users.
+- The next limit is likely the network: 13 users take 179 Mbit/s, all of it the whole scene resent every second, which is what delta streaming would cut.
+
+**Overturns.** G56's H2, that the capacity lies within 1 of the step-0 prediction P = 11, is refuted (at least 13). G48's 5 users stands for the full update; the README's "keep a demo at 5 phones" holds only without the partial update.
+
+**Files.** `bench/s2tok_partial.py`, `bench/recon_engines.py` (seed per scene), `bench/live_server.py` (`--active-tokens`, `--select random`, `--seed`), `experiments/partial-update/run_G56_s2tok-partial-capacity.sh`; raw outputs under `outputs/partial-update/G56/` (untracked).
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
@@ -3727,3 +3780,4 @@ Medians of 20 profiled updates (ms of GPU time by part), with the unprofiled upd
 | An S2Tok update's fixed cost on the live path (the frame's own pass, the intercept against the memory cap) is 51-62 ms (G54 prediction) | G54 | 37.5 ms; 32.1 us per token above it (448x252, back to back). |
 | Choosing S2Tok's k active tokens by the admission head's attention beats choosing them at random, by a paired median of at least 0.1 dB (G55 H2) | G55 | Random wins by 0.38 dB (attn ahead in 3 of 7); attn beats the newest k by 1.15 dB. |
 | Attention takes 30-64 ms of an S2Tok update at a full memory (G59 prediction, from the plan) | G59 | 21.5 ms of 157.0 (14% of the GPU time against 27% of the FLOPs). |
+| S2Tok's capacity with the partial update lies within 1 of step 0's P = 11 (G56 H2) | G56 | At least 13 (the grid's top edge); the service time grew 4% under load, not the 12% P assumed. |
