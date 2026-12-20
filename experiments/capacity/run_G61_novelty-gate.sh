@@ -44,7 +44,7 @@ DURATION=${G61_DURATION:-180}
 SCENE=stump
 DATA=$(realpath -m "${MIPNERF360:-$HOME/datasets/mipnerf360/360_v2}")
 IMAGE=${S2TOK_LIVE_IMAGE:-s2tok-live:96e8f58}
-TAU_LIVE=
+TAU_LIVE=39.58  # step 0 (outputs/capacity/G61/step0/step0.json, live tau 39.58; offline 54.44), fixed 2026-12-20
 CLIENT=(--video "$DATA/$SCENE/images_4" --frames 0 --bounce --offset 7)
 S2TOK_ARGS="--active-tokens 1000 --select random"
 source bench/live_lib.sh
