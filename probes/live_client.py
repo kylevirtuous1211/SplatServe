@@ -3,7 +3,8 @@
 uploads a 512x288 JPEG of the next frame of its clip whenever the server sends `capture`, reads each SSU1 result's
 header and answers `shown` at once, as a browser does after drawing it. One dashboard listens on /control and
 writes every event to <out>/control.jsonl. Prints, per user, results received and the e2e p50 / p95 the server
-reported, and checks the protocol (exit 1 on a violation).
+reported, and checks the protocol (exit 1 on a violation; under the server's --delta, G62, each static-delta must
+apply to the user's previous result).
 
   python probes/live_client.py --users 4 --duration 30 [--url ws://127.0.0.1:8765] [--out dir] [--stagger 0.5]
                                [--video path ...] [--frames 48] [--offset 7] [--bounce] [--close-code 1001]
@@ -100,6 +101,10 @@ async def user(index, args, frames, results):
                         if "restored" in header:  # SplatVisor: a snapshot's picture, outside the keyframe order
                             record.setdefault("restored", []).append(header["restored"])
                             continue
+                        last = record["results"][-1]["keyframe"] if record["results"] else None
+                        if header.get("kind") == "static-delta" and header["base"] != last:
+                            record["errors"].append(f"delta of keyframe {header['keyframe']} applies to "
+                                                    f"{header['base']}, the last result was {last}")
                         record["results"].append({"keyframe": header["keyframe"], "recv": time.time(),
                                                   "bytes": len(message), "server_end": header["server_end"],
                                                   "release": header["release"], "server": target})
