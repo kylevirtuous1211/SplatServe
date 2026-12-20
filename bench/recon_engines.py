@@ -160,6 +160,13 @@ def static_scene(gaussians, capacity):
     return {"_kind": "static", "_header": header, **{name: value[None] for name, value in fields.items()}}
 
 
+def scene_rows(gaussians):
+    """G62's --delta: static_scene's fields of every Gaussian, unfiltered, in token order (32 per token)."""
+    return {"xyz": gaussians.means.float() * SCENE_SCALE, "rot": gaussians.quats.float(),
+            "scale": (gaussians.scales.float() * SCENE_SCALE).log(), "opacity": gaussians.opacities.float()[:, None],
+            "sh": gaussians.sh.float()}
+
+
 class S2TokEngine:
     SIZE = (448, 252)
 
@@ -173,6 +180,7 @@ class S2TokEngine:
         self.memory = type(self.model.init_memory())
         self.active, self.select = getattr(args, "active_tokens", 0), getattr(args, "select", "attn")
         self.seed, self.scenes = getattr(args, "seed", 0), 0  # the n-th scene started here draws from seed + n
+        self.delta = getattr(args, "delta", False)
         if self.active:
             from s2tok_partial import PartialStep
             self.partial = PartialStep
@@ -207,6 +215,8 @@ class S2TokEngine:
             result["_header"].update(tokens=memory.num_tokens, max_tokens=self.model.config.max_scene_tokens)
             if self.active:
                 result["_header"]["active"] = step.last_active
+            if self.delta:
+                result["_rows"] = scene_rows(out.gaussians)
             torch.cuda.synchronize()
         return {**{field.name: getattr(memory, field.name) for field in dataclasses.fields(memory)}, **cache}, result
 

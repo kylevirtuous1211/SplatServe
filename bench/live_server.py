@@ -11,6 +11,8 @@ this module puts the pieces those experiments kept behind one WebSocket port:
   G29      each user's capture phase is chosen where the other users' phases are farthest away;
   G30      each JPEG is decoded and resized on a CPU thread when it arrives, not in the GPU loop;
   G20      updates are sent as SSU1 q8 (docs/update-format.md); at most one unsent result per user, newer replaces older.
+  G62      --delta (s2tok): each user gets its scene once, then only the tokens changed since its last message (static-
+           delta), queued in order and never dropped; a gated or parked keyframe sends a delta with no rows.
 
 Routes, on one port (default 127.0.0.1:8765), as issue #20 and its comments fix them:
   ws /user[?weight=w]    one browser per user: admitted / capture / config (JSON) and SSU1 (binary) down; JPEG
@@ -78,7 +80,7 @@ side by side on one GPU, each on its own port.
 (bench/live.sh starts it with the GPU, in the StreamSplat image, the recon image (streamvggt, cut3r) or the s2tok-live
 image (s2tok).)
 """
-import argparse, asyncio, concurrent.futures, http, io, json, math, mimetypes, os, secrets, shutil, sys, threading, time
+import argparse, asyncio, collections, concurrent.futures, http, io, json, math, mimetypes, os, secrets, shutil, sys, threading, time
 import urllib.parse
 from pathlib import Path
 
@@ -150,13 +152,16 @@ class User:
         self.phase, self.next_keyframe, self.waiting = 0.0, 0, None  # waiting: the keyframe asked for, not yet uploaded
         self.previous = None  # this user's cached features of its last keyframe (GPU thread only)
         self.releases = {}  # keyframe -> release time, until shown
-        self.outbox, self.sending, self.active, self.task = None, False, True, None
+        self.outbox, self.sending, self.active, self.task = collections.deque(maxlen=1), False, True, None
         self.profile, self.state, self.idle = profile, "running", False  # SplatVisor
         self.last_message, self.state_bytes = None, 0  # the last SSU1 result (for snapshots); cached features' size
         self.decoding, self.next_release = 0, None  # JPEGs on the decoder threads; the next capture's time
         self.idle_suspended = False  # suspended by its own page going to the background, not by the operator
         self.fresh_from = 0  # keyframes below it belong to a scene the user reset
         self.ran_thumb = None  # G61: the thumbnail of this user's last frame that ran the model
+        # G62 --delta, GPU thread: the float rows this user last got (None: send the next one whole), its keyframe,
+        # and --delta-check's scene rebuilt from the messages; last_full, the last whole one, is for snapshots
+        self.mirror, self.sent, self.check, self.last_full = None, None, None, None
 
 
 class Engine:
@@ -300,11 +305,16 @@ class Server:
                 frame, thumb = frame
             start = now()
             gated = self.gated(user, keyframe, thumb)
-            if gated is not None or self.parked(user):
+            owes_full = self.args.delta and user.mirror is None
+            if (gated is not None or self.parked(user)) and not owes_full:
                 end = now()
                 extra = {"parked": True} if gated is None else {"gated": True, "novelty": gated}
-                message = self.update_format.rewrite(user.last_message, user=rank, keyframe=keyframe, release=release,
-                                                     server_end=end, **extra)
+                meta = dict(user=rank, keyframe=keyframe, release=release, server_end=end, **extra)
+                if self.args.delta:
+                    message = self.update_format.empty_delta({"base": user.sent, **meta})
+                    user.sent = keyframe
+                else:
+                    message = self.update_format.rewrite(user.last_message, **meta)
                 self.last_served = rank
                 self.loop.call_soon_threadsafe(self.deliver, user, keyframe, release, end, now() - start, message,
                                                torch.cuda.memory_reserved(), extra)
@@ -314,12 +324,16 @@ class Server:
                 if user.previous is None or keyframe == 0:  # keyframe 0, or the user's first job to reach the GPU
                     user.previous = self.engine.prime(frame)
                     user.state_bytes = tensors_bytes(user.previous)
+                    user.mirror = user.check = None
                     continue
                 user.previous, pred_gs = self.engine.update(user.previous, frame)
                 end = now()
                 user.state_bytes = tensors_bytes(user.previous)  # StreamVGGT's caches grow until the window is full
-                message = self.update_format.encode(pred_gs, 0, "q8", {"user": rank, "keyframe": keyframe,
-                                                                       "release": release, "server_end": end})
+                meta = {"user": rank, "keyframe": keyframe, "release": release, "server_end": end}
+                if self.args.delta:
+                    message, flags = self.delta_message(user, pred_gs, meta)
+                else:
+                    message, flags = self.update_format.encode(pred_gs, 0, "q8", meta), {}
             except torch.cuda.OutOfMemoryError as error:
                 self.loop.call_soon_threadsafe(self.broadcast, {"event": "error", "msg": f"GPU out of memory: {error}"})
                 continue
@@ -334,7 +348,64 @@ class Server:
             header = pred_gs.get("_header", {}) if isinstance(pred_gs, dict) else {}
             self.loop.call_soon_threadsafe(self.deliver, user, keyframe, release, end, service, message,
                                            torch.cuda.memory_reserved(),
-                                           {key: header[key] for key in ("tokens", "active") if key in header})
+                                           {**{key: header[key] for key in ("tokens", "active") if key in header}, **flags})
+
+    def delta_message(self, user, pred_gs, meta):
+        """G62's --delta, on the GPU thread: (the message, its update event's extra keys, with changed: the tokens it
+        carries). A full message when the user holds no scene from this server (a join, reset, restore or migration),
+        else a static-delta of the tokens whose rows changed since its last message."""
+        fmt = self.update_format
+        rows = pred_gs.pop("_rows")
+        full = user.mirror is None or len(rows["opacity"]) < len(user.mirror["opacity"])
+        tokens = None if full else fmt.changed_tokens(rows, user.mirror)
+        base = {} if full else {"base": user.sent}
+        message, carried = fmt.encode_rows(rows, tokens, "q8", {**pred_gs["_header"], **base, **meta})
+        flags = {"full": True} if full else {}
+        flags["changed"] = len(rows["opacity"]) // fmt.PER_TOKEN if full else int(tokens.numel())
+        if self.args.delta_check:
+            self.check_delta(user, rows, message, carried, meta["keyframe"])
+            flags["checked"] = True
+        user.mirror = {name: value.clone() for name, value in rows.items()}
+        user.sent = meta["keyframe"]
+        return message, flags
+
+    def check_delta(self, user, rows, message, carried, keyframe):
+        """--delta-check: the scene rebuilt from the float rows every message carried (update_format.apply, a client's
+        code) equals this update's visible rows bit for bit and its hidden ones are 0, and the message decodes to the
+        rows it carried within half its own q8 step; otherwise, or if the check itself raises, the server stops with
+        exit code 3."""
+        try:
+            problems = self.delta_problems(user, rows, message, carried)
+        except Exception as error:
+            problems = [repr(error)]
+        if problems:
+            text = f"user {user.rank} keyframe {keyframe}: --delta-check failed: {', '.join(problems)}"
+            print(f"{time.strftime('%H:%M:%S')} DELTA_CHECK_FAILED {text}", flush=True)
+            self.loop.call_soon_threadsafe(self.stop, text)
+            raise SystemExit(3)
+
+    def delta_problems(self, user, rows, message, carried):
+        import numpy as np, torch
+        fmt = self.update_format
+        header, decoded = fmt.decode(message)
+        sent = {name: value.cpu().numpy() for name, value in carried.items()}
+        user.check = fmt.apply(user.check, header, sent)
+        visible = rows["opacity"] > fmt.VISIBLE
+        problems = [name for name in fmt.INDEX_FIELDS if name in sent and not np.array_equal(decoded[name], sent[name])]
+        for name in fmt.STATIC_FIELDS:
+            shown = torch.where(visible.reshape(-1, *[1] * (rows[name].dim() - 1)), rows[name], 0).cpu()
+            if not torch.equal(torch.from_numpy(user.check[name]), shown):
+                problems.append(f"{name} rebuilt")
+            step = np.asarray(next(e for e in header["fields"] if e["name"] == name)["step"], np.float32)
+            want = sent[name].reshape(-1, len(step))
+            tolerance = step / 2 + np.abs(want).max(axis=0, initial=0) * 4e-6 + 1e-6  # float32 rounding of min + q * step
+            if not (np.abs(decoded[name].reshape(want.shape) - want) <= tolerance).all():
+                problems.append(f"{name} q8")
+        return problems
+
+    def stop(self, text):
+        self.broadcast({"event": "error", "msg": text})
+        os._exit(3)
 
     # ---- event loop side ----
     def price(self):
@@ -464,28 +535,37 @@ class Server:
     def deliver(self, user, keyframe, release, end, service, message, reserved, extra=None):
         if keyframe < user.fresh_from:
             return
+        extra = extra or {}
+        whole = not self.args.delta or extra.get("full")  # the monitor's preview cannot apply a delta
         self.broadcast({"event": "update", "rank": user.rank, "keyframe": keyframe, "latency": end - release,
                         "service": service, "batch": 1, "reserved": reserved, "bytes": len(message),
-                        "state_bytes": user.state_bytes, **(extra or {})}, binary=message)
+                        "state_bytes": user.state_bytes, **extra}, binary=message if whole else None)
         if not user.active:
             return
         user.last_message = message
+        if extra.get("full"):  # it replaces every delta still queued
+            user.last_full = message
+            self.drop_outbox(user)
         user.releases[keyframe] = release
         for old in [k for k in user.releases if k < keyframe - 30]:
             del user.releases[old]
-        if user.sending:  # at most one unsent result per user: the newer replaces the older
-            if user.outbox is not None:
-                self.broadcast({"event": "drop", "rank": user.rank, "keyframe": user.outbox[0], "stage": "send"})
-            user.outbox = (keyframe, message)
+        if user.sending:  # at most one unsent result per user, the newer replacing the older; --delta queues all
+            if len(user.outbox) == user.outbox.maxlen:
+                self.broadcast({"event": "drop", "rank": user.rank, "keyframe": user.outbox[0][0], "stage": "send"})
+            user.outbox.append((keyframe, message))
             return
-        user.outbox = (keyframe, message)
+        user.outbox.append((keyframe, message))
         asyncio.ensure_future(self.sender(user))
+
+    def drop_outbox(self, user):
+        for old, _ in user.outbox:
+            self.broadcast({"event": "drop", "rank": user.rank, "keyframe": old, "stage": "send"})
+        user.outbox.clear()
 
     async def sender(self, user):
         user.sending = True
-        while user.outbox is not None and user.active:
-            _, message = user.outbox
-            user.outbox = None
+        while user.outbox and user.active:
+            _, message = user.outbox.popleft()
             try:
                 await user.socket.send(message)
             except Exception:
@@ -537,6 +617,8 @@ class Server:
             return
         user = User(rank, socket, now(), period, offer.get("quality", self.quality(profile)), weight, profile)
         user.state = state
+        if args.delta:
+            user.outbox = collections.deque()
         if incoming:
             user.previous, user.next_keyframe = incoming["previous"], offer["next_keyframe"]
             user.state_bytes = tensors_bytes(user.previous)
@@ -585,8 +667,8 @@ class Server:
                 user.task.cancel()
             with self.cond:
                 self.jobs.pop(rank, None)
-            # on the GPU thread, after any update in flight writes it back; the User itself waits for the cyclic gc
-            self.on_gpu(lambda: setattr(user, "previous", None))
+            # on the GPU thread, after any update in flight writes them back; the User itself waits for the cyclic gc
+            self.on_gpu(lambda: vars(user).update(previous=None, mirror=None, check=None))
             del self.users[rank]
             self.broadcast({"event": "left", "rank": rank, "migrated": user.state == "migrated"})
             print(f"{time.strftime('%H:%M:%S')} user {rank} left ({len(self.users)} in service)", flush=True)
@@ -633,6 +715,7 @@ class Server:
             def to_host():
                 torch = self.engine.torch
                 user.previous = tensors_to(user.previous, "cpu")
+                user.mirror = user.check = None  # G62: the next message after a resume is full
                 torch.cuda.empty_cache()
                 return torch.cuda.memory_allocated()
             await self.on_gpu(to_host)
@@ -659,7 +742,8 @@ class Server:
     async def reset(self, user):
         """Drops the user's scene: its queued and in-flight keyframes, its unsent result and its model state; the
         next keyframe primes a new one."""
-        user.fresh_from, user.waiting, user.outbox, user.last_message = user.next_keyframe, None, None, None
+        user.fresh_from, user.waiting, user.last_message = user.next_keyframe, None, None
+        user.outbox.clear()
         with self.cond:
             self.jobs.pop(user.rank, None)
         await self.on_gpu(lambda: setattr(user, "previous", None))
@@ -711,7 +795,9 @@ class Server:
         if user.previous is None or user.last_message is None:
             raise ValueError("no result yet")
         path = self.snapshot_path(name)
-        message = user.last_message
+        # ponytail: under --delta the picture is the session's last full message, older than its scene; a restore's
+        # next result is full again, so the picture catches up one keyframe later
+        message = user.last_full if self.args.delta else user.last_message
         meta = {"rank": user.rank, "profile": user.profile, "t": now(), "model": self.args.model}
 
         def save():
@@ -734,9 +820,12 @@ class Server:
             device = "cpu" if user.state == "suspended" else "cuda"
             user.previous = tensors_to(saved["previous"], device)
             user.state_bytes = tensors_bytes(user.previous)
+            user.mirror = user.check = None
             return saved["ssu"]
         message = self.update_format.rewrite(await self.on_gpu(load), user=user.rank, keyframe=-1, restored=name)
-        user.last_message = message
+        if self.args.delta:  # the queued deltas apply to the scene the picture replaces; the next message is full
+            self.drop_outbox(user)
+        user.last_message = user.last_full = message
         await self.safe_send(user.socket, message)  # the snapshot's picture, at once
         self.broadcast({"event": "restored", "rank": user.rank, "name": name}, binary=message)
         return len(message)
@@ -1159,6 +1248,12 @@ def main():
                         help="G61: skip the model for an upload whose 32x18 thumbnail differs from the user's last frame "
                              "that ran it by less than this (grey levels, the largest cell), sending the last result again; "
                              "0 is off")
+    parser.add_argument("--delta", action="store_true",
+                        help="s2tok: send each user its scene once, then only the tokens changed since its last message "
+                             "(G62, static-delta in docs/update-format.md)")
+    parser.add_argument("--delta-check", action="store_true",
+                        help="--delta: rebuild each user's scene from its messages on the CPU every update and exit with "
+                             "code 3 unless it equals the update bit for bit (G62's smoke; slow)")
     parser.add_argument("--policy", choices=["rr", "wfq"], default="rr")
     parser.add_argument("--allow-weight", action="store_true",
                         help="with --policy wfq: take each user's weight from /user?weight=w; off, every user weighs 1")
@@ -1190,6 +1285,10 @@ def main():
                      "bench/live.sh mounts it from $CUDA_CHECKPOINT)")
     if (args.active_tokens or args.park) and args.model != "s2tok":
         parser.error("--active-tokens and --park need --model s2tok")
+    if args.delta and args.model != "s2tok":
+        parser.error("--delta needs --model s2tok: the other models' Gaussians do not outlive an update")
+    if args.delta_check and not args.delta:
+        parser.error("--delta-check needs --delta")
     if args.allow_weight and args.policy != "wfq":
         parser.error("--allow-weight needs --policy wfq")
     if args.window < 1:
