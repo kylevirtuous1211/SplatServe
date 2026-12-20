@@ -3613,6 +3613,67 @@ Final PSNR delta (dB) against G43's `S-bf16` per scene; random is the mean of it
 
 ---
 
+## G59 - With a full memory, 150.5 of an S2Tok update's 157.0 ms is GPU work: the 14 global blocks take 54.5 ms, the 13 scene-local blocks 45.0 and the decoder 22.2, attention 21.5 ms in all (below the predicted 30-64) and copies plus idle 6.6 ms, so neither an attention arm nor a pinned-memory experiment follows; the revised calibration passed (157.0 ms at one update per second)
+
+**Question.**
+Where does one S2Tok update's GPU time go, part by part, on the live server's path, and how much of it is attention, copies between the CPU and the GPU, and the GPU waiting?
+The answer says whether optimizing attention (the user's question) or the data movement (G22's pinned frames) could win users, and it carries the timing line's revised calibration.
+
+**Setup.**
+- Lane: exploratory; the profile registered in the plan of 2026-12-20 01:30 (Taipei) as part of G54, moved to its own entry in the plan revised at 09:30 because G54's entry was written; the calibration revised there to one update per second.
+- `bench/s2tok_time_split.py profile` in the `s2tok-live:96e8f58` image (`S2TokEngine` as the server builds it: 448x252, tf32 matmuls, bf16 model, then the q8 encode), stump's photos through the client's JPEG and the server's decode, memory caps 576 and 4000, updates one second apart.
+- At each cap: fill the memory, 20 updates timed without the profiler, then 20 under `torch.profiler`; every GPU kernel and copy attributed to the innermost `record_function` around the part that launched it (forward hooks on the blocks, the Gaussian head and the admission head's attention modules; wrappers on `_admit`, `_decode`, `_color_features`, `_next_positions`, `model.step`, `static_scene`); medians over the 20 updates.
+- "Attention", fixed before the run: kernels whose names hold flash, fmha, sdpa or softmax, plus everything the admission head's two MultiheadAttention modules launch.
+- Idle: the unprofiled update's median less the profiled updates' median GPU busy time (the union of their GPU intervals).
+  This definition was set before the registered run, after a 3-update smoke of the instrument at cap 576 showed the profiler adding about 40 ms of CPU time per update; the profiled wall time less GPU busy (reported below) measures mostly the profiler.
+- Calibration (bug check, exit 3): the unprofiled update at cap 4000 within 150-165 ms.
+- Null: the FLOP split counted from the code at 4000 tokens (fixed 11%, linear in the tokens 62%, attention 27%); this is the first measurement.
+- Predictions, reported: at cap 4000 attention 30-64 ms; copies and idle 5-15 ms; the frame upload at most 3 ms.
+- Decisions, fixed before the run: attention >= 60 ms sends an attention arm to plan mode; copies and idle >= 15 ms send a pinned-memory and overlap experiment to plan mode.
+- Run 2026-12-20 01:36-01:39Z on this machine's RTX 6000 Ada, driver 595.112.07, commit 9a9a24f (clean), uncontaminated, 1-minute load 0.3.
+
+**Command.**
+```
+bash experiments/partial-update/run_G59_s2tok-time-profile.sh            # the GPU must be free
+bash experiments/partial-update/run_G59_s2tok-time-profile.sh metrics    # outputs/partial-update/G59/metrics.json
+```
+
+**Results.**
+Medians of 20 profiled updates (ms of GPU time by part), with the unprofiled update for comparison:
+
+| part | cap 576 | cap 4000 |
+|---|---|---|
+| unprofiled update (calibration at 4000) | 64.2 | **157.0** |
+| GPU busy | 52.4 | 150.5 |
+| idle (unprofiled less GPU busy) | 11.8 | 6.5 |
+| global blocks (14, frame + scale + scene) | 14.3 | 54.5 |
+| scene-local blocks (13, scene only) | 9.4 | 45.0 |
+| decoder (3 layers over scene + admitted) | 4.3 | 22.2 |
+| frame-local blocks (13, frame only) | 8.8 | 9.5 |
+| `model.step` rest (patch embed, gathers, concatenations) | 7.4 | 8.5 |
+| frame blocks 0-12 | 6.9 | 6.8 |
+| Gaussian head | 0.2 | 1.2 |
+| admission, positions, colour, `static_scene`, encode | 0.8 | 1.9 |
+| copies (host to device, device to host) | 0.0 | 0.1 |
+| **attention** (across the parts above) | 1.6 | **21.5** |
+
+- The calibration passed: 157.0 ms at cap 4000 one second apart, inside 150-165 and G48's 155-159; the Ada timing line resumed (G56, G58).
+- Attention is 21.5 ms at cap 4000 (21.3-21.7 over the 20 updates), 14% of the GPU time against 27% of the FLOPs: below the predicted 30-64 ms, and under the 60 ms that would have sent an attention arm to plan mode.
+- Copies and idle are 6.6 ms, inside the predicted 5-15 and under 15: no pinned-memory experiment; the frame's upload rounds to 0.0 ms.
+- What grows with the memory: global blocks +40 ms, scene-local blocks +36, decoder +18 from 576 to 4000 tokens; what the frame alone costs (frame blocks 0-12, frame-local blocks, `model.step` rest) is about 24-25 ms at both caps.
+- The profiled updates took 107.8 and 163.7 ms of wall time against 64.2 and 157.0 unprofiled; the profiler's overhead is CPU time that the GPU hides when it is busy (cap 4000) and shows when it is not (cap 576).
+
+**What it means.**
+- An S2Tok update at a full memory is GPU-bound: 96% of it is kernels, and the non-attention work over the tokens (MLPs and projections in the global and scene-local blocks, the decoder) is about two thirds of it, so only sending fewer tokens through the network (G55's partial update) cuts much; a faster attention could save at most 21.5 ms of 157.
+- The CPU-GPU data path is not where the time is on this card: under 7 ms of copies and gaps together.
+- At cap 576 the GPU idles 11.8 ms per update; whether a partial update (about 1000 tokens through the network) leaves similar gaps is for G56's live numbers, not this run.
+
+**Overturns.** The prediction that attention takes 30-64 ms of a full-memory update (G59, from the plan) is refuted: 21.5 ms.
+
+**Files.** `bench/s2tok_time_split.py` (`profile`, `annotate`, `attribute`), `experiments/partial-update/run_G59_s2tok-time-profile.sh`; raw outputs, including both traces, under `outputs/partial-update/G59/` (untracked).
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
@@ -3665,3 +3726,4 @@ Final PSNR delta (dB) against G43's `S-bf16` per scene; random is the mean of it
 | Standing still, S2Tok's scene memory grows by under 2% of the first photo's tokens over 60 photos (G50 H2) | G50 | Bonsai +0.0%, stump +12.0% (576 to 645 tokens, all in the first 8 photos, 1.7 points of the scan meter); the rule fired on neither. |
 | An S2Tok update's fixed cost on the live path (the frame's own pass, the intercept against the memory cap) is 51-62 ms (G54 prediction) | G54 | 37.5 ms; 32.1 us per token above it (448x252, back to back). |
 | Choosing S2Tok's k active tokens by the admission head's attention beats choosing them at random, by a paired median of at least 0.1 dB (G55 H2) | G55 | Random wins by 0.38 dB (attn ahead in 3 of 7); attn beats the newest k by 1.15 dB. |
+| Attention takes 30-64 ms of an S2Tok update at a full memory (G59 prediction, from the plan) | G59 | 21.5 ms of 157.0 (14% of the GPU time against 27% of the FLOPs). |
