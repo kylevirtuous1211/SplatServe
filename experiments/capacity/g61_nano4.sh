@@ -11,6 +11,7 @@
 N4_OUT=${G61_OFFLINE_OUT:-$(realpath -m outputs/capacity/G61/offline)}
 N4_DATA=$(realpath -m "${MIPNERF360:-$HOME/datasets/mipnerf360/360_v2}")
 N4_G57_SIF=outputs/partial-update/G57/sif
+N4_G57_RUNS=outputs/partial-update/G57/runs
 N4_SCENES="bicycle bonsai counter garden kitchen room stump"
 N4_ARMS="S-bf16 S-bf16-h3 S-bf16-h3-gate S-bf16-gate4"
 N4_MANIFEST=$N4_OUT/nano4/job.yaml
@@ -325,12 +326,13 @@ EOF
   echo "deleted $N4_HOME and $N4_WORK"
 }
 
-report_offline() {  # H2, the reported deltas, the skipped shares and the bitwise check: $N4_OUT/metrics.json; exit 3 on a bug
-  python3 - "$N4_OUT" "$N4_SCENES" <<'EOF'
+report_offline() {  # H2, deltas, skipped shares, t_ms, bug checks, the smoke against G57: $N4_OUT/metrics.json; exit 3 on a bug
+  python3 - "$N4_OUT" "$N4_SCENES" "$(realpath -m "$N4_G57_RUNS/S-bf16/stump_r1")" <<'EOF'
 import json, statistics, sys, zipfile
 from pathlib import Path
-out, scenes = Path(sys.argv[1]), sys.argv[2].split()
+out, scenes, g57 = Path(sys.argv[1]), sys.argv[2].split(), Path(sys.argv[3])
 arms = ("S-bf16", "S-bf16-h3", "S-bf16-h3-gate", "S-bf16-gate4")
+gate_arms = ("S-bf16-h3-gate", "S-bf16-gate4")
 scored = json.loads((out / "runs/metrics.json").read_text())["runs"] if (out / "runs/metrics.json").exists() else {}
 final = lambda arm, scene: scored.get(f"{arm}/{scene}", {}).get("final")
 
@@ -364,20 +366,36 @@ def snapshots_differ(a, b):
     return names, [n for n in names if members(a / "snapshots" / n) != members(b / "snapshots" / n)]
 
 
+def compare(a, b):
+    names, differ = snapshots_differ(a, b)
+    return f"identical, {len(names)} snapshots" if names and not differ else f"differs at {differ or 'no snapshot'}"
+
+
 m = {"H2_rule": "S-bf16-h3-gate minus S-bf16-h3, Final PSNR: median >= -0.3 dB and worst >= -1.0 dB over the 7 scenes",
      "h3_gate_vs_h3": delta("S-bf16-h3-gate", "S-bf16-h3"), "h3_vs_bf16": delta("S-bf16-h3", "S-bf16"),
      "gate4_vs_bf16": delta("S-bf16-gate4", "S-bf16")}
 h2 = m["h3_gate_vs_h3"]
 m["H2"] = "incomplete" if h2["scenes"] < len(scenes) else (
     "holds" if h2["median"] >= -0.3 and h2["worst"] >= -1.0 else "refuted")
-m["skipped"], m["novelty_tau"] = {}, {}
+m["skipped"], m["novelty_tau"], m["t_ms_median_model_ran"], m["gate_rows_vs_tau"], bugs = {}, {}, {}, {}, []
 for arm in arms:
     for scene in scenes:
         rows = load(arm, scene, "steps.jsonl")
-        if rows is not None:
-            m["skipped"].setdefault(arm, {})[scene] = {
-                "steps": len(rows), "all": share(rows), "originals": share([r for r in rows if r.get("copy", 0) == 0]),
-                "repeats": share([r for r in rows if r.get("copy", 0) > 0])}
+        if rows is None:
+            continue
+        m["skipped"].setdefault(arm, {})[scene] = {
+            "steps": len(rows), "all": share(rows), "originals": share([r for r in rows if r.get("copy", 0) == 0]),
+            "repeats": share([r for r in rows if r.get("copy", 0) > 0])}
+        ran = [r["t_ms"] for r in rows if r["active"] != 0]
+        m["t_ms_median_model_ran"].setdefault(arm, {})[scene] = statistics.median(ran) if ran else None
+        if arm in gate_arms:
+            tau = (load(arm, scene, "meta.json") or {}).get("novelty_tau")
+            wrong = [r["n"] for r in rows
+                     if tau is None or (r["active"] == 0) != (r.get("novelty") is not None and r["novelty"] < tau)]
+            verdict = f"{len(wrong)} of {len(rows)} rows skip other than at novelty < tau {tau}" + (f", n {wrong[0]}" if wrong else "")
+            m["gate_rows_vs_tau"].setdefault(arm, {})[scene] = verdict
+            if wrong:
+                bugs.append(f"{arm}/{scene}: {verdict}")
     m["novelty_tau"][arm] = list(dict.fromkeys(meta.get("novelty_tau") for meta in (load(arm, s, "meta.json") for s in scenes) if meta))
 check = {}
 for scene in scenes:
@@ -385,13 +403,17 @@ for scene in scenes:
     if not k or k["repeats"] != 1 or k["originals"] != 0 or load("S-bf16", scene, "steps.jsonl") is None:
         check[scene] = "not applicable"
         continue
-    names, differ = snapshots_differ(out / f"runs/S-bf16-h3-gate/{scene}_r1", out / f"runs/S-bf16/{scene}_r1")
-    check[scene] = f"identical, {len(names)} snapshots" if names and not differ else f"differs at {differ or 'no snapshot'}"
+    check[scene] = compare(out / f"runs/S-bf16-h3-gate/{scene}_r1", out / f"runs/S-bf16/{scene}_r1")
 m["bug_check_all_repeats_skipped"] = check
-gate = out / "checks/gate/check_gate.json"
+bugs += [f"S-bf16-h3-gate/{scene} against S-bf16: {v}" for scene, v in check.items() if v.startswith("differs")]
+if len(m["skipped"].get("S-bf16-h3-gate", {})) == len(scenes) and not any(v.startswith("identical") for v in check.values()):
+    bugs.append(f"S-bf16-h3-gate ran all {len(scenes)} scenes and none is identical to S-bf16: the bitwise check never applied")
+m["bug_checks_failed"] = bugs
+gate, smoke = out / "checks/gate/check_gate.json", out / "checks/S-bf16/stump_r1"
 m["smoke"] = json.loads(gate.read_text()) if gate.exists() else None
+m["smoke_S-bf16_stump_vs_G57"] = compare(smoke, g57) if all((run / "snapshots").is_dir() for run in (smoke, g57)) else "not available"
 (out / "metrics.json").write_text(json.dumps(m, indent=1))
 print(json.dumps(m, indent=1))
-sys.exit(3 if any(v.startswith("differs") for v in check.values()) else 0)
+sys.exit(3 if bugs else 0)
 EOF
 }
