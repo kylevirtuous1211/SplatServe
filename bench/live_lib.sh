@@ -1,7 +1,8 @@
 # Sourced by the S2Tok live-capacity runners (G45b, G46), after G34's runner: a fresh S2Tok server for every run
 # (bench/live.sh --model s2tok, loopback, its defaults: round-robin, latest-wins, q8, 4000 scene tokens, period 1 s),
 # N simulated users (probes/live_client.py) in the same image, and G34's contamination rule.
-# The runner sets PY, OUT, PORT, DURATION, DATA (mounted read-only for the users) and IMAGE first; SERVER_ARGS, if
+# The runner sets PY, OUT, PORT, DURATION, DATA (mounted read-only for the users) and IMAGE first; LIVE_MODEL picks
+# the server's model (s2tok unless set; G61 runs streamsplat too); SERVER_ARGS, if
 # set, goes to the server's command line (G51-G53) and into each run's meta.json.
 #   measure <run> <users> <margin> [live_client arguments...]
 
@@ -41,7 +42,7 @@ json.dump({"commit": git("rev-parse", "HEAD"), "dirty": bool(git("status", "--po
            "gpu": subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version,clocks.max.sm", "--format=csv,noheader"],
                                  capture_output=True, text=True).stdout.strip()}, open(f"{run}/meta.json", "w"), indent=1)
 EOF
-  MODEL=s2tok PORT=$PORT NAME=$name bash bench/live.sh --log "$PWD/$run/events.jsonl" --admission-margin "$margin" \
+  MODEL=${LIVE_MODEL:-s2tok} PORT=$PORT NAME=$name bash bench/live.sh --log "$PWD/$run/events.jsonl" --admission-margin "$margin" \
     ${SERVER_ARGS:-} > "$run/server.log" 2>&1 &
   for _ in $(seq 1 150); do
     grep -q "SplatServe on" "$run/server.log" && { ready=1; break; }

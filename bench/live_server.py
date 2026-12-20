@@ -156,6 +156,7 @@ class User:
         self.decoding, self.next_release = 0, None  # JPEGs on the decoder threads; the next capture's time
         self.idle_suspended = False  # suspended by its own page going to the background, not by the operator
         self.fresh_from = 0  # keyframes below it belong to a scene the user reset
+        self.ran_thumb = None  # G61: the thumbnail of this user's last frame that ran the model
 
 
 class Engine:
@@ -231,8 +232,8 @@ class Server:
         self.gpu_tasks = []  # SplatVisor: (function, asyncio future) run by the GPU thread between updates
         self.pending = {}  # live migration: token -> incoming session (offer, features), until its browser connects
         self.decoder = concurrent.futures.ThreadPoolExecutor(max_workers=args.decoders)
-        import update_format
-        self.update_format = update_format
+        import novelty, update_format
+        self.update_format, self.novelty = update_format, novelty
         if args.model == "streamsplat":
             self.engine = Engine(args)
         else:  # the StreamSplat image has no recon code and needs none
@@ -294,15 +295,21 @@ class Server:
                 user, keyframe, release, frame = self.jobs.pop(rank)
             if not user.active or keyframe < user.fresh_from:
                 continue
+            thumb = None
+            if self.args.novelty:
+                frame, thumb = frame
             start = now()
-            if self.parked(user):
+            gated = self.gated(user, keyframe, thumb)
+            if gated is not None or self.parked(user):
                 end = now()
+                extra = {"parked": True} if gated is None else {"gated": True, "novelty": gated}
                 message = self.update_format.rewrite(user.last_message, user=rank, keyframe=keyframe, release=release,
-                                                     server_end=end, parked=True)
+                                                     server_end=end, **extra)
                 self.last_served = rank
                 self.loop.call_soon_threadsafe(self.deliver, user, keyframe, release, end, now() - start, message,
-                                               torch.cuda.memory_reserved(), {"parked": True})
+                                               torch.cuda.memory_reserved(), extra)
                 continue
+            user.ran_thumb = thumb if thumb is not None else user.ran_thumb
             try:
                 if user.previous is None or keyframe == 0:  # keyframe 0, or the user's first job to reach the GPU
                     user.previous = self.engine.prime(frame)
@@ -414,7 +421,7 @@ class Server:
         keyframe, release = user.waiting, now()
         user.waiting = None
         user.decoding += 1
-        future = self.decoder.submit(self.engine.decode, data)
+        future = self.decoder.submit(self.decode_and_thumb if self.args.novelty else self.engine.decode, data)
         future.add_done_callback(lambda done: self.loop.call_soon_threadsafe(self.decoded, user, keyframe, release, done))
 
     def decoded(self, user, keyframe, release, done):
@@ -435,6 +442,18 @@ class Server:
                 return
             self.jobs[user.rank] = (user, keyframe, release, frame)
             self.cond.notify()
+
+    def decode_and_thumb(self, data):
+        return self.engine.decode(data), self.novelty.thumb(data)
+
+    def gated(self, user, keyframe, thumb):
+        """G61's --novelty: the novelty of this upload against the user's last frame that ran the model, when it is
+        below the threshold and there is a result to send again; None otherwise (the model runs)."""
+        if (thumb is None or keyframe == 0 or user.previous is None or user.last_message is None
+                or user.ran_thumb is None):
+            return None
+        value = self.novelty.novelty(thumb, user.ran_thumb)
+        return value if value < self.args.novelty else None
 
     def parked(self, user):
         """G58's --park: a user whose S2Tok memory is full gets its last scene again and costs no model step, since no
@@ -1136,6 +1155,10 @@ def main():
                         help="--select random: the n-th scene this server starts (the warm-up's first) draws from seed + n")
     parser.add_argument("--park", action="store_true",
                         help="s2tok: a user whose memory is full gets its last scene again, with no model step (G58)")
+    parser.add_argument("--novelty", type=float, default=0.0,
+                        help="G61: skip the model for an upload whose 32x18 thumbnail differs from the user's last frame "
+                             "that ran it by less than this (grey levels, the largest cell), sending the last result again; "
+                             "0 is off")
     parser.add_argument("--policy", choices=["rr", "wfq"], default="rr")
     parser.add_argument("--allow-weight", action="store_true",
                         help="with --policy wfq: take each user's weight from /user?weight=w; off, every user weighs 1")

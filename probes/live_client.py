@@ -7,11 +7,13 @@ reported, and checks the protocol (exit 1 on a violation).
 
   python probes/live_client.py --users 4 --duration 30 [--url ws://127.0.0.1:8765] [--out dir] [--stagger 0.5]
                                [--video path ...] [--frames 48] [--offset 7] [--bounce] [--close-code 1001]
-                               [--last-weight w]
+                               [--last-weight w] [--hold 0.5 --hold-seed 2]
 
 User i streams the i-th --video (round robin), a clip or a directory of photos (centre-cropped to 16:9, in name order),
 starting --offset * i frames in. --frames 0 takes every frame; --bounce walks back from the last frame instead of
-wrapping to the first, so a static scene is walked along one path.
+wrapping to the first, so a static scene is walked along one path. --hold r (G61) makes a share r of the uploads repeats
+of the photo before, as a phone held still sends: each photo goes out once and then r / (1 - r) times as a jittered copy
+(bench/novelty.py's jitter_jpeg, seeded by --hold-seed and the photo, computed before the run).
 """
 import argparse, asyncio, json, struct, time
 from pathlib import Path
@@ -47,6 +49,23 @@ def frame_index(start, keyframe, n, bounce):
         return j % n
     j %= 2 * n - 2
     return j if j < n else 2 * n - 2 - j
+
+
+def pick_frame(clip, start, keyframe, bounce):
+    """The upload for a keyframe: clip is a list of JPEGs, or (with --hold) a list of [photo, jittered copies...]."""
+    if not isinstance(clip[0], list):
+        return clip[frame_index(start, keyframe, len(clip), bounce)]
+    per = len(clip[0])
+    return clip[frame_index(start, keyframe // per, len(clip), bounce)][keyframe % per]
+
+
+def held(frames, hold, seed):
+    """Each photo followed by round(hold / (1 - hold)) jittered copies of itself."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
+    from novelty import jitter_jpeg, seed_of
+    copies = round(hold / (1 - hold))
+    return [[f] + [jitter_jpeg(f, seed_of(seed, i, c)) for c in range(1, copies + 1)] for i, f in enumerate(frames)]
 
 
 def ssu_header(data):
@@ -96,8 +115,7 @@ async def user(index, args, frames, results):
                             record["migrations"][-1]["admitted"] = time.time()
                     elif event["event"] == "capture":
                         record["captures"] += 1
-                        await socket.send(frames[frame_index(index * args.offset, event["keyframe"], len(frames),
-                                                             args.bounce)])
+                        await socket.send(pick_frame(frames, index * args.offset, event["keyframe"], args.bounce))
                     elif event["event"] == "migrate":
                         last = record["results"][-1] if record["results"] else None
                         record.setdefault("migrations", []).append(
@@ -135,6 +153,8 @@ async def control(args, events, stop):
 
 async def run(args):
     clips = {video: frames_of(video, args.frames) for video in dict.fromkeys(args.video)}
+    if args.hold:
+        clips = {video: held(frames, args.hold, args.hold_seed) for video, frames in clips.items()}
     results, events, stop = {}, [], asyncio.Event()
     watcher = asyncio.ensure_future(control(args, events, stop))
     await asyncio.sleep(0.5)
@@ -159,6 +179,9 @@ def main():
     parser.add_argument("--close-code", type=int, default=1001)
     parser.add_argument("--last-weight", type=float,
                         help="the last user joins with /user?weight=w (counts under --policy wfq --allow-weight; G53)")
+    parser.add_argument("--hold", type=float, default=0.0,
+                        help="G61: this share of uploads repeat the photo before as a jittered copy (0.5: each photo twice)")
+    parser.add_argument("--hold-seed", type=int, default=2)
     parser.add_argument("--out")
     args = parser.parse_args()
     results, events = asyncio.run(run(args))
