@@ -48,9 +48,10 @@ n4_pairs() {  # arm, scene, array task: a scene's S-bf16 and S-bf16-h3-gate shar
   done
 }
 
-n4_gpus() {  # squeue lines "name|nodes|gres per node" on stdin: their GPUs; a line with no GPU count counts one per node
-  awk -F'|' '{ n = 1; if (match($3, /gpu(:[A-Za-z0-9_.-]+)?[:=][0-9]+/)) { s = substr($3, RSTART, RLENGTH); sub(/.*[:=]/, "", s); n = s + 0 }
-              total += n * $2 } END { print total + 0 }'
+n4_gpus() {  # squeue lines "name|nodes|tres per job|tres per node" on stdin: their GPUs, per job, else per node, else 1 a node
+  awk -F'|' 'function gpus(s) { if (!match(s, /gpu(:[A-Za-z0-9_.-]+)?[:=][0-9]+/)) return -1
+                                s = substr(s, RSTART, RLENGTH); sub(/.*[:=]/, "", s); return s + 0 }
+             { job = gpus($3); node = gpus($4); total += job >= 0 ? job : (node >= 0 ? node : 1) * $2 } END { print total + 0 }'
 }
 
 n4_budget() {  # n4_budget <GPU hours asked>: G61's SU spent, plus jobs submitted and not yet fetched, plus this, within the cap
@@ -168,7 +169,7 @@ submit() {  # submit smoke|main
   python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1])).get("staged_commit") == sys.argv[2] else 1)' \
     "$N4_MANIFEST" "$(git rev-parse HEAD)" 2> /dev/null || die "the code staged and checked on nano4 is not HEAD: stage first"
   [ "$phase" = smoke ] || n4_smoke_ok || die "refused main: no passed smoke on the staged code"
-  queue=$(n4_ssh "squeue -u $N4_U -h -r -t PD,R,CF -o '%j|%D|%b'") || die "squeue on nano4 failed"
+  queue=$(n4_ssh "squeue -u $N4_U -h -r -t PD,R,CF -O 'Name:64|,NumNodes:8|,tres-per-job:256|,tres-per-node:256'") || die "squeue on nano4 failed"
   grep -q '^g61-' <<< "$queue" && die "a G61 job is already queued or running"
   in_use=$(n4_gpus <<< "$queue")
   [ $((in_use + gpus)) -le $N4_GPU_CAP ] || die "$N4_U's running and pending jobs hold $in_use GPUs: $gpus more passes $N4_GPU_CAP"
