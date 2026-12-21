@@ -3874,6 +3874,349 @@ bash experiments/partial-update/run_G60_s2tok-partial-rr.sh metrics    # outputs
 
 ---
 
+## G61 - A novelty gate that reads only the uploaded JPEG lets the same server serve 20 S2Tok users and 30 StreamSplat users holding still half the time, where without it both fail the SLO, and costs nothing when nobody pauses (0 updates gated at 13 S2Tok users); offline it also protects S2Tok's quality, since feeding it a held phone's repeats costs a median 0.35 dB that the gate gives back, while a threshold 4x too loose loses 1.48 dB
+
+**Question.**
+When a user's phone is held still, the next keyframe shows nothing new, so running the model on it is wasted.
+Can a gate that reads only the upload, never the model, tell a held phone from a new view, skip the model for it (sending the last result again) and turn the saved time into users, on two different models?
+Park (G58) is the S2Tok-only special case: it needs a full memory and reads the model's state.
+
+**Setup.**
+- Lane: exploratory; registered in plan mode on 2026-12-20 (Taipei, the model-agnostic plan), the threshold rule, splits and hypotheses fixed in the runner's header before any run.
+- `bench/novelty.py`: the novelty of an upload is the largest cell difference (grey levels) between 32x18 grey thumbnails of it and of the user's last frame that ran the model; the server (`--novelty tau`) computes it on the decoder thread and, below tau, rewrites the last result's header (gated) instead of running the model.
+- A held phone's repeat: `novelty.jitter_jpeg`, up to 1 px of shift, noise of 2 grey levels and a JPEG re-encode, seeded; `live_client --hold 0.5` sends each photo, then one jittered repeat of it.
+- Step 0 (CPU): tau from the calibration scenes bicycle, garden, room (seed 1) as the geometric mean of the repeats' 99th percentile and the new views' 1st percentile, separately for the offline (252x252 square) and live (client JPEG) pipelines, then fixed in the code; H1 (at most 1% of new views below tau) and H1b (at least 90% of repeats below tau) judged on the held-out scenes bonsai, counter, kitchen, stump (seed 2); false skips reported on DAVIS 2017 val at 1 Hz and KITTI-360, and the share below tau on teleego's 1 fps egocentric frames.
+- Offline (nano4 H200, G55's harness): `S-bf16` (same job), `S-bf16-h3` (each photo fed 4 times, 3 of them jittered, no gate), `S-bf16-h3-gate` (the same stream, gate at the offline tau), `S-bf16-gate4` (no repeats, tau x 4), 7 scenes.
+  H2: h3-gate minus h3 has a median >= -0.3 dB and a worst >= -1.0 dB.
+- Live (Ada): G48/G56's protocol and S2Tok server (partial update, random 1000), two repeats each, interleaved: control and gate at N = 20 with `--hold 0.5`, and at N = 13 with `--hold 0`; then the StreamSplat live server (G34: 20 users pass, 23 and 24 fail) with control and gate at N = 30 with `--hold 0.5`.
+  H3: S2Tok's gate at N = 20 passes both repeats and its control fails both. H4: at N = 13 without pauses the gate marks under 1% of updates gated and passes both repeats (undecided if the control fails). H5: the same as H3 for StreamSplat at N = 30.
+- Bug checks, passed: `probes/gate_check.py` (the gate's rule; stump's repeats all below tau, its adjacent photos all above); no gated update in a control run; the nano4 smoke (`check-gate` on stump: tau 0 reproduces `S-bf16` bit for bit at 18 snapshots, 120 of 120 identical repeats skipped, 0 of 40 photos skipped); every gate row skipped exactly when its novelty was below its tau; `S-bf16-h3-gate` equals `S-bf16` bit for bit in the 6 scenes where all repeats and no photo were skipped (kitchen skipped one photo, so not applicable); the H200's `S-bf16` on stump equals G57's run bit for bit.
+- Runs 2026-12-20: step 0 on this machine's CPU; live 03:29-04:13Z on its RTX 6000 Ada at commit 3a48ffe (clean in all 12 runs, none contaminated or redone); offline on nano4 jobs 1072980 (smoke, 72 s) and 1072985 (2 tasks, 9.1 and 8.2 min) at commit b77c070: 0.31 GPU hours, 18.5 SU on GOV115166, the job tree deleted after the checked fetch; scored on the Ada with G43's scorer.
+
+**Command.**
+```
+bash experiments/capacity/run_G61_novelty-gate.sh step0
+bash experiments/capacity/run_G61_novelty-gate.sh live          # then streamsplat; the GPU must be free
+G61_NANO_USER=<user> G61_ACCOUNT=<account> bash experiments/capacity/run_G61_novelty-gate.sh stage   # submit smoke, fetch, submit main, fetch, score, clean
+bash experiments/capacity/run_G61_novelty-gate.sh metrics       # outputs/capacity/G61/metrics.json
+bash experiments/capacity/run_G61_novelty-gate.sh report_offline   # outputs/capacity/G61/offline/metrics.json
+```
+
+**Results.**
+Step 0:
+
+| pipeline | repeats p99 | new views p1 | tau | held-out false skips | held-out repeats skipped |
+|---|---|---|---|---|---|
+| live (client JPEG) | 22.1 | 70.9 | **39.58** | 0.11% (1 of 932) | 100% |
+| offline (252x252) | 38.0 | 78.0 | **54.44** | 0.12% (1 of 814) | 100% |
+
+- **H1 and H1b hold** in both pipelines; out of sample, 0 of 71 DAVIS keyframe pairs and 0 of 63 KITTI-360 pairs fall below the live tau; 27% of teleego's adjacent 1 fps egocentric frames do.
+
+Live (worst p95 in s, both repeats):
+
+| model, load | arm | SLO | worst p95 | gated | loop busy | drops | egress (Mbit/s) |
+|---|---|---|---|---|---|---|---|
+| S2Tok, 20 users, `--hold 0.5` | control | fail / fail | 1.06 / 1.07 | 0 | 0.98 | 1154 / 1158 | 190 / 188 |
+| | **gate** | **pass / pass** | 0.47 / 0.52 | 0.50 | 0.73 | 0 | 276 / 277 |
+| S2Tok, 13 users, no pauses | control | pass / pass | 0.31 / 0.31 | 0 | 0.95 | 0 | 179 |
+| | gate | pass / pass | 0.32 / 0.32 | **0.00** | 0.95 | 0 | 179 / 180 |
+| StreamSplat, 30 users, `--hold 0.5` | control | fail / fail | 1.04 / 1.06 | 0 | 0.97 | 1693 / 1709 | 327 / 326 |
+| | **gate** | **pass / pass** | 0.42 / 0.44 | 0.50 | 0.71-0.72 | 0 | 477 / 480 |
+
+- **H3, H4 and H5 hold**: the gate skips exactly the half of the uploads that are repeats, turns the saved model time into users on both servers, and gates no update when nobody pauses.
+- Egress rises with the gate (276 against 190 Mbit/s for S2Tok), because every gated keyframe resends the whole scene; G62's deltas take it to 40 Mbit/s.
+
+Offline (Final PSNR, dB):
+
+| scene | h3 minus S-bf16 (repeats, no gate) | h3-gate minus h3 | gate4 minus S-bf16 | gate4 photos skipped |
+|---|---|---|---|---|
+| bicycle | -1.56 | +1.56 | -1.04 | 56% |
+| bonsai | -0.37 | +0.37 | -3.64 | 97% |
+| counter | -0.21 | +0.21 | -1.59 | 96% |
+| garden | -0.35 | +0.35 | -4.94 | 99% |
+| kitchen | -0.40 | +0.41 | -1.38 | 99% |
+| room | +0.08 | -0.08 | -1.48 | 97% |
+| stump | +0.02 | -0.02 | -0.31 | 88% |
+| median | -0.35 | **+0.35** | **-1.48** | |
+
+- **H2 holds**: with the gate, a stream with repeats scores a median 0.35 dB above the same stream without it (worst -0.08); h3-gate skipped all repeats and no photo (kitchen one), so it rebuilt `S-bf16`'s scene bit for bit in six scenes.
+- Feeding S2Tok a held phone's repeats is not free: a median -0.35 dB and -1.56 on bicycle, without the gate.
+- A threshold 4 times too loose skips 56-99% of the new photos and loses a median 1.48 dB (worst -4.94): the gate's value rests on tau staying between the two distributions.
+
+**What it means.**
+- A gate that looks only at the uploaded frames saves the model whenever a user pauses, on S2Tok and on StreamSplat alike: the first technique in this project measured on two models with one switch.
+- For S2Tok it also protects quality: today's server degrades a scene when the user holds still (repeats cost 0.35 dB), and the gate stops that.
+- How much it buys depends on how often real users pause; the 50% here is injected, and teleego's egocentric video suggests about a quarter of 1 fps frames repeat (one dataset, not phone scans).
+
+**Overturns.** Nothing.
+
+**Files.** `bench/novelty.py`, `bench/live_server.py` (`--novelty`, `Server.gated`), `probes/live_client.py` (`--hold`), `probes/gate_check.py`, `bench/wholescene_step0.py` (`GateStep`, the hold and gate arms, `check-gate`, `TAU_OFFLINE`), `experiments/capacity/run_G61_novelty-gate.sh`, `experiments/capacity/g61_nano4.sh`; raw outputs under `outputs/capacity/G61/` (untracked).
+
+---
+
+## G62 - Sending S2Tok users only the tokens that changed cuts egress at 10 users from 137.5 to 37.0 Mbit/s (0.27x) and leaves the capacity of 13 untouched, since with the partial update a quarter of the tokens change per keyframe; with the novelty gate as well, 20 half-paused users take 40 Mbit/s instead of G61's 276
+
+**Question.**
+S2Tok resends each user's whole scene every keyframe: 1.75 MB per update, 179 Mbit/s at 13 users (G56).
+With the partial update only the active tokens and the newly admitted ones change, and the rest keep their Gaussians bit for bit (G55's check-partial), so how much does sending only the changed tokens save, and does it cost the GPU anything?
+This is the partial update's companion on the network: it needs Gaussians that survive between updates, which StreamSplat's per-view updates and S2Tok's full update do not have.
+
+**Setup.**
+- Lane: exploratory; registered in plan mode on 2026-12-20 (Taipei, the model-agnostic plan), server side only (no viewer change).
+- `bench/update_format.py`'s `static-delta` kind and `--delta` on the live server (s2tok only, off by default; today's messages byte-identical with it off): rows are numbered token x 32 + j, the memory being append-only; a delta carries the changed tokens' indices, a visibility mask per token (the server's float rule, opacity > 1/255) and only the visible rows, q8 with ranges of its own, and the keyframe it applies to (`base`); the first message to a user is a full one with the masks; gated or parked keyframes send a zero-row delta; the outbox is first-in first-out in delta mode; restore and suspend restart the chain with a full message.
+- H6 (CPU, from G55's and G57's steps.jsonl): on bicycle, bonsai and stump, after the memory is full, the median of each scene's median changed share ((active + admitted) / tokens) is at most 0.5; predicted 0.25-0.30.
+- Live: G48/G56's protocol and server (stump, 180 s, admission off with margin 100, `--active-tokens 1000 --select random`), arms interleaved in one session with two repeats each: `--delta` at N = 10, `--delta` at N = 13, control at N = 13.
+  - H7: both `--delta` runs at N = 10 send at most 0.6 x G56's 137.5 Mbit/s; predicted 45-60.
+  - H8: both `--delta` runs and both controls at N = 13 pass G34's SLO; refuted if a delta run fails while both controls pass.
+  - Optional combined arm: `--novelty 39.58 --delta`, N = 20, `--hold 0.5`, two repeats, egress reported.
+- Bug checks, passed: `probes/delta_check.py` on the CPU (synthetic memories: only changed or new tokens sent, the client copy within each message's q8 step / 2, the zero-row delta, a Gaussian crossing 1/255, restore); the smoke run (1 user, 30 s, `--delta --delta-check`): the server rebuilt each user's scene from the deltas alone and found it bit for bit equal to the update at all 29 updates, one full message, no error event; in every run the client checked that each delta's base is the keyframe before.
+- Runs 2026-12-20 04:17-04:49Z on this machine's RTX 6000 Ada, commit b77c070 (clean in all 9 runs), every run clean by G34's rule (one GPU process, CPU 3.1-3.6% busy).
+
+**Command.**
+```
+bash experiments/streaming/run_G62_delta-updates.sh offline    # H6 on the CPU
+bash experiments/streaming/run_G62_delta-updates.sh smoke      # the bit-exact chain check; the GPU must be free
+bash experiments/streaming/run_G62_delta-updates.sh live
+bash experiments/streaming/run_G62_delta-updates.sh combined
+bash experiments/streaming/run_G62_delta-updates.sh metrics    # outputs/streaming/G62/metrics.json
+```
+
+**Results.**
+- **H6 holds**: 0.25 in G55's (Ada) and G57's (H200) runs alike; with the full update the share is 1.0.
+
+| arm | N | egress (Mbit/s), r1 / r2 | message p50 | worst p95 (s) | loop busy | service p50 (ms) | SLO |
+|---|---|---|---|---|---|---|---|
+| `--delta` | 10 | **37.0 / 37.1** | 447 KB | 0.13 / 0.13 | 0.71 | 71.6 | pass / pass |
+| `--delta` | 13 | 48.2 / 48.1 | 451 KB | 0.31 / 0.31 | 0.95 | 74.2-74.4 | pass / pass |
+| control | 13 | 179.6 / 179.5 | 1.76 MB | 0.32 / 0.32 | 0.95 | 74.2-74.3 | pass / pass |
+| gate + delta, `--hold 0.5` | 20 | 40.1 / 40.0 | 341 KB | 0.52 / 0.59 | 0.72 | 60.3-60.4 | pass / pass |
+
+- **H7 holds**: 0.27x of G56's egress at 10 users (37.0 and 37.1 against 137.5 Mbit/s), better than the predicted 45-60.
+- **H8 holds**: at 13 users the deltas pass as the control does, at the same loop busy (difference -0.0002) and service time; the encoding costs nothing measurable.
+- Measured live, a message carries 0.25 of the memory's tokens (the median over updates with a full memory, every delta run).
+- Each user gets one full message (its first) and deltas after it; GPU memory stays 12.1-12.5 GB.
+- Gate and delta together: 20 users holding still half the time take 40 Mbit/s, against 276-277 Mbit/s with the gate alone (G61), since a gated keyframe now costs a 104-byte zero-row delta.
+
+**What it means.**
+- With the partial update, a whole-scene stream costs each user about 3.7 Mbit/s instead of 13.8, so the network stops being the next limit before the GPU's 13 users.
+- It is not model-agnostic: it needs Gaussians that survive between updates; StreamSplat's per-view updates are new Gaussians each time (1.0 by construction, not measured), and so is S2Tok's full update (H6's 1.0).
+- The browser's apply time for a delta was not measured (the viewer was not changed); the demo keeps sending full updates.
+
+**Overturns.** Nothing.
+
+**Files.** `bench/update_format.py` (`static-delta`), `bench/live_server.py` (`--delta`, `--delta-check`), `bench/recon_engines.py` (unfiltered rows under `--delta`), `probes/live_client.py` (the base check), `probes/delta_check.py`, `bench/delta_share.py`, `docs/update-format.md`, `experiments/streaming/run_G62_delta-updates.sh`; raw outputs under `outputs/streaming/G62/` (untracked).
+
+---
+
+## G63 - One RTX 6000 Ada serves 11 StreamVGGT users at one keyframe per second, 2 more than the cost model's P = 9 from one user's 85.5 ms, so H1 is refuted on the safe side; each holds a 771 MB KV cache that stops growing at the tenth keyframe, and the novelty gate carries over: 22 users holding still half the time fail without it and pass with it, in both repeats
+
+**Question.**
+The server ran StreamVGGT for one user (G37's step, the README's live path) but its capacity was never measured.
+Its per-user state is an append-only KV cache trimmed to frame 0 plus the latest W = 9 frames, the third kind of state after StreamSplat's two-window cache and S2Tok's growing memory.
+How many users does one card serve, does one user's update time predict it with the formula S2Tok used (G54, G56), and does G61's novelty gate turn pauses into users here too?
+
+**Setup.**
+- Lane: exploratory; registered in plan mode on 2026-12-20 (Taipei, the main-axis plan), the hypotheses fixed in the runner's header before any run.
+- Protocol: G48/G56/G61's, unchanged (`bench/live_lib.sh`): a fresh server per run, admission off (margin 100), N users 0.25 s apart walking stump's photos (`--frames 0 --bounce --offset 7`), 180 s, G34's SLO (every keyframe but the first and last got a result, every user's p95 <= 1 s), contamination: one GPU process and CPUs under 25% busy, else redone.
+- Server: `LIVE_MODEL=streamvggt` with its defaults (518x294, bf16 autocast, the authors' three heads, `--window 9`).
+- Step 0: 1 user, 180 s; t = the median service from keyframe 10 on; P = floor(0.89 / (1.12 t)), G54's rule; t had to lie in 71-120 ms.
+- Grid: N from P-2 up, two repeats, stopping after two N in a row with no pass, or at 44,000 MiB of GPU memory; capacity C = the largest N that passes both.
+- H1: C within P +- 1. H2: at N = 2C with `--hold 0.5 --hold-seed 2`, the control fails both repeats and `--novelty 39.58` passes both.
+- Optional (cut first): one user each at `--window 4` and `16` against G37's t = 46.9 + 2.47 (W + 2) ms, reported, not judged.
+- Bug checks, passed: `probes/recon_gaussians_check.py` and `probes/live_client_check.py` on the CPU; StreamVGGT a clean 05682bc and its weights' sha256; the 30 s smoke's state from keyframe 10 on exactly (1 + 9)(76,873,728 + 262,144) = 771,358,720 B, G37's cache, and constant after it; no error event, no traceback, no gated update in a control run.
+- Runs 2026-12-20 16:11-20:05Z on this machine's RTX 6000 Ada (driver 595.112.07), commit f4d5d7c for the smoke and step 0, f5dea98 for the rest (the commits between add only G65's and G66's files), every tree clean.
+- Contamination: six runs were redone, five because another session's software renders kept the CPUs 27-47% busy, one because a second process held the GPU; every kept run had one GPU process and CPUs 0.8-4.4% busy, except step 0 at 21.9%.
+
+**Command.**
+```
+bash experiments/capacity/run_G63_streamvggt-capacity.sh step0      # checks, smoke, step 0; the GPU must be free
+bash experiments/capacity/run_G63_streamvggt-capacity.sh capacity
+bash experiments/capacity/run_G63_streamvggt-capacity.sh gate
+bash experiments/capacity/run_G63_streamvggt-capacity.sh windows
+bash experiments/capacity/run_G63_streamvggt-capacity.sh metrics    # outputs/capacity/G63/metrics.json
+```
+
+**Results.**
+- Step 0: t = 85.5 ms, P = 9, inside the registered window.
+
+| N | worst p95 (s), r1 / r2 | service p50 (ms) | loop busy | egress (Mbit/s) | GPU memory (MiB) | SLO |
+|---|---|---|---|---|---|---|
+| 7 | 0.11 / 0.11 | 86.2 / 81.8 | 0.60 / 0.58 | 59.5 | 13,991 / 13,941 | pass / pass |
+| 8 | 0.11 / 0.11 | 85.4 / 87.2 | 0.68 / 0.69 | 68.2 / 68.0 | 14,869 / 14,795 | pass / pass |
+| 9 | 0.15 / 0.16 | 85.4 / 85.1 | 0.77 / 0.76 | 76.5 / 76.2 | 15,825 / 15,781 | pass / pass |
+| 10 | 0.20 / 0.21 | 84.3 / 85.0 | 0.84 / 0.85 | 84.4 / 84.8 | 16,743 / 16,765 | pass / pass |
+| **11** | **0.32 / 0.30** | 85.2 / 85.7 | 0.93 / 0.93 | 92.8 / 93.0 | 17,717 / 17,625 | **pass / pass** |
+| 12 | 1.05 / 1.06 | 83.8 / 85.5 | 0.98 / 0.98 | 99.8 / 98.1 | 18,729 / 18,653 | fail / fail (12 users miss) |
+| 13 | 1.05 / 1.07 | 84.5 / 84.6 | 0.98 / 0.99 | 99.3 / 99.6 | 19,611 / 19,565 | fail / fail (13 miss) |
+
+- **C = 11; H1 is refuted** (P + 1 = 10), on the safe side: the service time under load is 1.00 t, where G54's 1.12 assumed S2Tok's 12% slowdown (G48); 11 users take 0.94 GPU seconds per second.
+- Every user's state stays at 771,358,720 B from keyframe 10 on, in every run; GPU memory grows about 940 MiB per user, so the 44,000 MiB stop would come near 39 users, far past the compute limit.
+- **H2 holds**: at N = 22 with half the keyframes held, the control fails both repeats (p95 1.07 / 1.08 s, 22 users miss, loop 0.98-0.99 busy, nothing gated) and the gate passes both (p95 0.65 / 0.66 s, nothing missed, 0.50 of the updates gated, loop 0.92-0.94 busy, 0-2 keyframes dropped).
+- Windows, one user each: W = 4 78.3 ms, W = 9 85.5 (step 0), W = 16 102.1, against G37's line 61.7, 74.1 and 91.4: the live path adds 11-17 ms (the depth head, the trim and the conversion), and its slope from W = 4 to 16 is 1.98 ms per cached frame against G37's 2.47.
+
+**What it means.**
+- StreamVGGT's KV cache is the costliest state per user in the table (0.77 GB), but on this card compute still binds first, at 11 users.
+- The gate needs nothing from the model, and it turns pauses into users on a third model: twice the capacity, half of it still.
+- One user's update time predicts the capacity only as a floor here; the load factor 1.12 belongs to S2Tok's full update and does not carry over.
+
+**Overturns.** G63's H1 (C within P +- 1): 11 against 9.
+
+**Files.** `experiments/capacity/run_G63_streamvggt-capacity.sh`; raw outputs under `outputs/capacity/G63/` (untracked).
+
+---
+
+## G64 - One RTX 6000 Ada serves 24 CUT3R users at one keyframe per second, against the cost model's P = 17 from one user's 44.2 ms, so H1 is refuted on the safe side; each user's fixed state is 3.9 MB and GPU memory does not move with N, but the novelty gate fails at 48 users holding still half the time, because once the queue drops a keyframe every upload the server reaches is a new photo and nothing is gated after the first minute
+
+**Question.**
+CUT3R (CVPR 2025, run through TTT3R's code, G38) keeps a fixed-size recurrent state that every frame rewrites: the fourth kind of state, full from frame 0 and never growing.
+Same questions as G63, with only the model changed: how many users, does the cost model predict it, and does the gate carry over?
+
+**Setup.**
+- Lane: exploratory; registered in plan mode with G63, the hypotheses fixed in the runner's header before any run.
+- Protocol, grid, H1 and H2 exactly as G63's; `LIVE_MODEL=cut3r` with its defaults (512x288, fp32, the authors' `cut3r` update rule and `return_attn=True` path, the one G38 checked bit for bit).
+- Step 0: t = the median service from keyframe 10 on, within 30-250 ms; the state of one size from keyframe 1 on and at least G38's 3,932,160 B.
+- G38 never reached the published speed, so t is the cost of our serving path on this card, not a literature number.
+- Bug checks, passed: the same CPU probes; TTT3R a clean edd6d8c and the converted checkpoint's sha256; the smoke's state 3,944,448 B from keyframe 1 on (G38's state and pose memory plus 12,288 B of the server's own tensors), constant; no error event, no traceback, no gated update in a control run.
+- Runs 2026-12-20 17:31-19:57Z on this machine's RTX 6000 Ada, commit f5dea98, every tree clean; none redone, every run one GPU process with CPUs 0.6-4.8% busy.
+
+**Command.**
+```
+bash experiments/capacity/run_G64_cut3r-capacity.sh step0      # checks, smoke, step 0; the GPU must be free
+bash experiments/capacity/run_G64_cut3r-capacity.sh capacity
+bash experiments/capacity/run_G64_cut3r-capacity.sh gate
+bash experiments/capacity/run_G64_cut3r-capacity.sh metrics    # outputs/capacity/G64/metrics.json
+```
+
+**Results.**
+- Step 0: t = 44.2 ms, P = 17, inside the registered window (the plan predicted 55-95 ms).
+
+| N | worst p95 (s), r1 / r2 | service p50 (ms) | loop busy | egress (Mbit/s) | SLO |
+|---|---|---|---|---|---|
+| 15 | 0.06 / 0.06 | 43.2 / 43.0 | 0.63 | 122.4 / 122.3 | pass / pass |
+| 17 | 0.08 / 0.08 | 42.3 / 41.9 | 0.70 | 138.2 / 138.1 | pass / pass |
+| 19 | 0.20 / 0.20 | 40.8 / 41.0 | 0.77 / 0.78 | 153.9 / 154.4 | pass / pass |
+| 21 | 0.33 / 0.34 | 40.3 / 40.3 | 0.83 / 0.84 | 169.6 | pass / pass |
+| 23 | 0.46 / 0.46 | 40.4 / 40.4 | 0.91 / 0.92 | 185.0 / 185.5 | pass / pass |
+| **24** | **0.53 / 0.50** | 40.5 / 40.6 | 0.95 / 0.96 | 192.7 / 193.6 | **pass / pass** |
+| 25 | 1.02 / 1.01 | 40.7 / 40.6 | 0.97 | 195.1 / 194.7 | fail / fail (25 miss) |
+| 26 | 1.02 / 1.02 | 40.6 / 40.6 | 0.97 | 195.5 | fail / fail (26 miss) |
+
+(16, 18, 20 and 22 passed both repeats as well; every point of the grid is in metrics.json.)
+- **C = 24; H1 is refuted** (P + 1 = 18), on the safe side: the service time falls under load to 0.92 t (40.6 against 44.2 ms), and 24 users take 0.97 GPU seconds per second, past G16's 0.89.
+- GPU memory reads 5,535 MiB at every N from 15 to 26: 24 states are 95 MB.
+- **H2 is refuted**: at N = 48 with half the keyframes held, the control fails both repeats (p95 1.04 / 1.04 s) and so does the gate (p95 1.03 / 1.03 s, every user missing), with 0.12 and 0.05 of the updates gated instead of about 0.5.
+- What the events show: in the two gate repeats the first queue drop came at 9.9 and 11.5 s, while users were still joining (48 users take 12 s), and from 60 to 170 s the gated share was 0.0 in both, with 23.8 and 23.7 model updates per second, the control's 23.9; 3,712 and 4,064 keyframes were dropped.
+  In r1 the gated share was 0.31 and 0.39 in the first two 15 s windows and 0.0 from 45 s on.
+- An explanation that fits but was not tested: each user keeps one queued upload, the newest; once a user is served every 2 s or more, the upload the server reaches is always a different photo from the last one that ran the model (the held repeat is compared with the photo before it), so nothing is gated, the load stays at the control's, and the queue never drains.
+  At G63's 22 users nothing was dropped and the gated share stayed 0.50 throughout.
+
+**What it means.**
+- With a 3.9 MB state, CUT3R is the cheapest model per user here, and the only one whose memory does not move with N; compute binds at 24.
+- The gate saves work only while the server keeps up: N = 2C with half the time held is exactly C's model load, which left StreamVGGT a margin and CUT3R none, and an overload that starts during the joins never recovers.
+- So the gate cannot be counted on at admission when the base load is at capacity; comparing an upload with the user's previous upload instead of the last one that ran, or N below 2C, would need its own registration.
+- As in G63, one user's time predicts a floor, not the capacity.
+
+**Overturns.** G64's H1 (C within P +- 1): 24 against 17; G64's H2 (the gate carries over at 2C).
+
+**Files.** `experiments/capacity/run_G64_cut3r-capacity.sh`; raw outputs under `outputs/capacity/G64/` (untracked).
+
+---
+
+## G65 - The state branch is 18% of a CUT3R update (8.7 of 48.1 ms: the 12 state-decoder blocks 7.5, the pose memory 1.2), so by the registered rule a quarter-state partial update could add at most 3 users to P = 17, worth its own registration and not run; a third of the update (15.9 ms) is the GPU idle
+
+**Question.**
+On S2Tok, updating a quarter of the state per step took the capacity from 5 to at least 13 (G56).
+How much of a CUT3R update is spent on its state, and so how much could the same idea gain there?
+
+**Setup.**
+- Lane: exploratory; registered in plan mode with G63, the decision rule fixed in the runner's header before the run.
+- `bench/cut3r_time_split.py profile`, in the recon image: `Cut3rEngine` as the server builds it (512x288, fp32, the `return_attn=True` path, then the q8 encode), stump's photos through the client's JPEG and the server's decode; 10 keyframes to settle, 20 updates one second apart timed without the profiler, 20 under `torch.profiler` with each GPU kernel attributed to the innermost part that launched it (G59's `attribute`).
+- s = (the state decoder `dec_blocks_state` + the pose memory `pose_retriever`) / the unprofiled update's median.
+- Decision rule: the users a quarter-state partial update could add are at most floor(0.89 / (1.12 t (1 - 0.75 s))) - P, with t and P from G64's step 0; at most 1 is a negative result, 2 or more is worth its own registration, and nothing is run tonight either way.
+- Predictions, reported: s in 0.20-0.30; the encoder 40-50% of the GPU time.
+- Bug check, passed: the unprofiled update 48.1 ms against G64's 44.2 (within 10%).
+- Run 2026-12-20 17:36-17:38Z on this machine's RTX 6000 Ada, commit f5dea98, clean, not contaminated.
+
+**Command.**
+```
+bash experiments/partial-update/run_G65_cut3r-time-split.sh            # after G64 step 0; the GPU must be free
+bash experiments/partial-update/run_G65_cut3r-time-split.sh metrics    # outputs/partial-update/G65/metrics.json
+```
+
+**Results.**
+
+| part | ms | share of the update |
+|---|---|---|
+| image encoder (24 blocks) | 8.7 | 0.18 |
+| image decoder (12 blocks) | 4.9 | 0.10 |
+| **state decoder (12 blocks)** | **7.5** | **0.16** |
+| **pose memory** | **1.2** | **0.03** |
+| DPT head | 9.5 | 0.20 |
+| the rest (step, Gaussians, encode) | 0.5 | 0.01 |
+| GPU idle | 15.9 | 0.33 |
+| update (unprofiled median) | 48.1 | 1 |
+
+- s = 0.18 (0.27 of the GPU's busy time), below the predicted 0.20-0.30; the encoder is 27% of the GPU time, below the predicted 40-50%; attention 13.9 ms in all, copies 0.1 ms.
+- The rule gives floor(0.89 / (1.12 x 0.0442 x (1 - 0.75 x 0.18))) - 17 = 20 - 17 = **3 users: worth its own registration, not run.**
+
+**What it means.**
+- The state is a small part of CUT3R's update, unlike S2Tok's, where nearly all of it scales with the memory (G54: 32.1 us per token over a 37.5 ms fixed cost).
+- Measured in users, a quarter-state update is worth up to 3 on paper; the rule counts from P = 17, G64 measured 24, and the image tokens would still read the whole state, so the gain in measured users is untested.
+- A third of a one-user update is the GPU waiting, a larger lever than the state branch; G64's service time fell from 44.2 to 40.6 ms under load, which fits that idle partly closing, untested.
+
+**Overturns.** The plan's predictions of s in 0.20-0.30 and the encoder at 40-50% of the GPU time (0.18 and 27%).
+
+**Files.** `bench/cut3r_time_split.py`, `experiments/partial-update/run_G65_cut3r-time-split.sh`; raw outputs under `outputs/partial-update/G65/` (untracked).
+
+---
+
+## G66 - Spreading S2Tok's 1000 active tokens evenly over the memory (stride) closes most of round robin's loss, beating it by a paired median of 1.33 dB, but still trails random by 0.35 dB (random ahead in 7 of 7) and fails G55's gate (worst -1.48 dB), so H1 is refuted: spread is not all of why random wins
+
+**Question.**
+G60's round robin refreshes every token every 4 steps and still loses 2.12 dB to random; its active set is a contiguous run of tokens from a few photos, random's is spread over the whole scene.
+A stride selector refreshes as often as round robin, as deterministically, and differs only in that its active tokens are spread: does spread alone explain random's lead?
+
+**Setup.**
+- Lane: exploratory; registered in plan mode with G63, the hypothesis fixed in the runner's header before any run.
+- G55/G60's protocol and harness unchanged; one arm, `P-1000-stride`: k = 1000, the tokens admitted at a step active at the next, the rest every s-th token of the memory (s = max(1, n // room)) starting at a phase that moves by 1 each step, kept in rr's `cursor`, so saving and restoring are unchanged.
+- Comparisons, not rerun: G43's `S-bf16`, G55's `P-1000-random` (the mean of its two seeds) and `P-1000-attn`, G60's `P-1000-rr`.
+- H1: stride's paired median difference against random within +-0.10 dB and stride passing G55's gate (median >= -0.3, worst >= -1.0 dB against the full update); refuted if stride trails random by more than 0.10 dB with random ahead in at least 5 of 7.
+- Bug check, passed: check-partial on stump with every selector, stride included (frozen rows unchanged over 38 steps, at most k active, 4000 tokens ever active, a step rebuilt from `dump()` equal to the one kept at all 40 steps).
+- Runs 2026-12-20 19:14-19:24Z on this machine's RTX 6000 Ada, commit f5dea98, clean in all 7, none contaminated or redone.
+
+**Command.**
+```
+bash experiments/partial-update/run_G66_s2tok-partial-stride.sh            # resumable; the GPU must be free
+bash experiments/partial-update/run_G66_s2tok-partial-stride.sh metrics    # outputs/partial-update/G66/summary.json
+```
+
+**Results.**
+
+| scene | stride vs S-bf16 | stride minus random | stride minus rr | stride minus attn | tokens: stride / random s0 / rr |
+|---|---|---|---|---|---|
+| bicycle | -0.50 | -0.01 | +0.36 | -0.05 | 4000 / 4000 / 4000 |
+| bonsai | -1.48 | -0.80 | +1.33 | -1.33 | 4000 / 4000 / 4000 |
+| counter | -0.13 | -0.30 | +1.82 | +0.86 | 4000 / 3932 / 4000 |
+| garden | -0.36 | -0.44 | +0.56 | -0.06 | 3223 / 2249 / 4000 |
+| kitchen | -0.79 | -0.72 | +1.56 | -0.85 | 4000 / 2323 / 4000 |
+| room | -0.08 | -0.35 | +2.71 | +0.41 | 4000 / 3902 / 4000 |
+| stump | +0.23 | -0.01 | -0.04 | +0.43 | 4000 / 4000 / 4000 |
+| median | **-0.36** | **-0.35** | **+1.33** | -0.05 | |
+
+- **H1 is refuted**: stride trails random by a paired median of 0.35 dB, random ahead in all 7 (by 0.01 on bicycle and stump), and stride fails G55's gate (median -0.36, worst -1.48 dB on bonsai).
+- Stride beats round robin in 6 of 7 (median +1.33 dB) and ties attention (-0.05, ahead in 3 of 7).
+- Stride fills garden's memory to 3223 tokens, between random (2249) and round robin (4000); time per step 57.4 ms, as the other k = 1000 arms.
+
+**What it means.**
+- Spread explains most of what round robin lost but not all of random's lead: an evenly spread deterministic set still loses 0.35 dB, so random's draw, which changes which tokens meet each other from step to step, carries something a fixed stride does not (untested).
+- The partial update's selector stays random; the two obvious deterministic policies, contiguous and evenly spread, both lose to it.
+
+**Overturns.** G66's H1, that an evenly spread stride matches random within 0.1 dB (-0.35, random ahead in 7 of 7).
+
+**Files.** `bench/s2tok_partial.py` (the stride selector), `bench/wholescene_step0.py` (`P-1000-stride`, check-partial), `experiments/partial-update/run_G66_s2tok-partial-stride.sh`; raw outputs under `outputs/partial-update/G66/` (untracked).
+
+---
+
 ## Refuted claims
 
 | Claim | Refuted by | Note |
@@ -3929,3 +4272,8 @@ bash experiments/partial-update/run_G60_s2tok-partial-rr.sh metrics    # outputs
 | Attention takes 30-64 ms of an S2Tok update at a full memory (G59 prediction, from the plan) | G59 | 21.5 ms of 157.0 (14% of the GPU time against 27% of the FLOPs). |
 | S2Tok's capacity with the partial update lies within 1 of step 0's P = 11 (G56 H2) | G56 | At least 13 (the grid's top edge); the service time grew 4% under load, not the 12% P assumed. |
 | Refreshing S2Tok's active tokens in round robin matches random selection within 0.1 dB (G60 H1) | G60 | Round robin trails random by 2.12 dB (paired median, random ahead in 6 of 7) and fails G55's gate. |
+| One StreamVGGT user's update time predicts the live capacity within 1 user, P = floor(0.89 / (1.12 t)) (G63 H1) | G63 | P = 9 from 85.5 ms, capacity 11: the service time did not grow under load (1.00 t). |
+| One CUT3R user's update time predicts the live capacity within 1 user (G64 H1) | G64 | P = 17 from 44.2 ms, capacity 24: the service time fell under load to 0.92 t. |
+| The novelty gate passes CUT3R at twice its capacity with users holding still half the time (G64 H2) | G64 | Both repeats fail at 48 users; after the queue starts dropping, nothing is gated (0.0 from 60 s on). |
+| CUT3R's state branch is 20-30% of an update and the encoder 40-50% of the GPU time (G65 predictions) | G65 | 18% (8.7 of 48.1 ms) and 27%; a third of the update is the GPU idle. |
+| Spreading S2Tok's active tokens evenly (stride) matches random selection within 0.1 dB (G66 H1) | G66 | Stride trails random by 0.35 dB (random ahead in 7 of 7) but beats round robin by 1.33 dB. |

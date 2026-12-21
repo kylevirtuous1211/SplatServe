@@ -71,3 +71,30 @@ The world frame is the first keyframe's camera with OpenCV axes (x right, y down
 The server sends only the Gaussians with opacity above 1/255, the ones a viewer would draw.
 The viewer (`viewer/src/ssu/ssu.ts`, `evaluateStatic`) sizes its buffers for `capacity` at the first update, writes each update's rows over them and zeroes the rows past its count.
 It draws them with a 50 degree perspective camera that starts at the first keyframe's camera facing `center` and turns around it, and it sets that view once, so later updates do not move it.
+
+## Delta streaming
+
+With `--delta` (G62, S2Tok only, off by default) the live server sends each user its scene once and then only what changed.
+S2Tok's memory only appends tokens, 32 Gaussians each, and under the partial update (`--active-tokens`) the tokens it does not run keep their Gaussians bit for bit, so row `token * 32 + j` names one Gaussian for the whole stream.
+The viewer does not read these messages; only `bench/update_format.py` (`apply`) and `probes/live_client.py` do, and `probes/delta_check.py` checks them.
+
+Two extra fields carry the row names, both `uint32` and stored before the Gaussians:
+
+| Field | Shape | Content |
+|---|---|---|
+| `token` | [C] | the token indices this message carries, ascending |
+| `mask` | [C] | bit `j` set when the token's Gaussian `j` is visible (opacity above 1/255, the rule above) |
+
+- The first message after a join, a reset, a snapshot restore or a migration is full: a static update as above, plus `mask` for every token (`C` = `tokens`, no `token` field).
+  Its rows are the same visible rows in token order, so it costs 4 bytes per token more than a plain static update.
+- Every later message has `"kind": "static-delta"` and `"base": k`, the keyframe of the user's previous message, which it applies to.
+  It carries every token whose rows differ from the user's previous message in any field, plus every new token, and only their visible rows, in token order; `count` is that number of rows.
+- A client writes each carried token's visible rows at `token * 32 + j` for the set bits `j` in order, and sets the token's other rows to 0, so they are not drawn.
+  Tokens not carried keep their rows, and a token past the current end grows the scene.
+- Each message's q8 `min` and `step` are its own rows' ranges, so a delta's values are decoded with its own scales, not with the full message's.
+- A keyframe the server skips (G61's `--novelty` gate, or `--park`) sends a static-delta with `count` 0 and no fields.
+  It changes nothing but moves `base` on.
+- The server queues these messages in order and never drops one, and a full message replaces any still queued.
+  A delta whose `base` is not the client's last keyframe is a protocol error.
+- A snapshot restore drops the deltas still queued and sends the snapshot's picture at once: the session's last full message, with `"keyframe": -1` and `"restored"`.
+  That message is outside the chain: no delta applies to it, and the next message is full.
