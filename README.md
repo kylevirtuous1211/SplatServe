@@ -31,6 +31,7 @@ Memory is not the limit: 14 users use 4,884 MiB, about 10% of the card.
 | `bench/` | The measurement harness. `capacity.py` runs N users; `sweep_lib.sh` holds the functions the runners share. |
 | `experiments/<study>/run_G<n>_<slug>.sh` | The runners of the four final experiments: G8 (quality of the released model), G12 (bf16 model), G15 (released against Opt), G16 (Opt+DepthBF16). Each writes its numbers to `outputs/` (untracked). |
 | `experiments/isolation/run_G21_heavy-user-round-robin.sh` | Issue #5's first step: does one user who sends keyframes too fast delay the others, and does serving the users in turn (`--policy rr`) stop it? |
+| `experiments/isolation/run_G41_cross-env-step0.sh` | StreamSplat and StreamVGGT, each in its own container on one GPU (registered for a nano4 H200; it ran on this machine's RTX 6000 Ada after the H200 smoke job failed): does time-slicing, MPS or MPS with an SM cap keep the light tenant's update time? No: LOG.md G41. The header holds the registration; `experiments/isolation/g41.py` runs one arm and computes the checks and numbers, `bench/tenant_loop.py` is one tenant, and `probes/g41_metrics_check.py` checks the metrics on synthetic runs. |
 | `experiments/stateful-recon/` | The first step for two models that remember past frames: G37 (StreamVGGT) and G38 (CUT3R/TTT3R), each one user's per-frame time and memory on our GPU against the published speeds. Each runner's header holds its registration; `bench/streamvggt_step.py` and `bench/cut3r_step.py` hold the per-user step functions, `bench/recon_lib.sh` the measurement hygiene both share. |
 | `probes/` | Checks that the runners call before they time anything: model equivalence, and the server's scheduling (`scheduler_check.py`, `serve_policy_check.py`). |
 | `LOG.md` | The experiment log: question, command, number and what each entry overturns. Read an entry when you need the evidence for a number. |
@@ -71,6 +72,9 @@ You need Linux, an NVIDIA GPU, Docker with the NVIDIA Container Toolkit (and Bui
   Where that runner is absent, `./reproduce.sh smoke` runs the same step 0 into `outputs/reproduce/smoke/`; put `G36_STEP0=outputs/reproduce/smoke/step0 G36_DONE=outputs/reproduce/smoke/metrics.json` in front of either runner to use it.
   The two runners share a lock (`outputs/stateful-recon/.gpu.lock`), so they never run at the same time.
   `build` converts CUT3R's checkpoint once, offline, into a plain state_dict (`third_party/weights/cut3r/cut3r_512_dpt_4_64.state_dict.pt`, its sha256 added to `third_party/weights/SHA256SUMS`); nothing loads the original checkpoint, because its loader can run code.
+- G41's numbers come from `bash experiments/isolation/run_G41_cross-env-step0.sh local` on this machine, which runs only between 01:00 and 06:00 Asia/Taipei and only on an idle GPU without MPS; its outputs go to `outputs/isolation/G41/local/`, and `metrics local` re-derives them.
+  The registered nano4 path, whose smoke job failed on the H200 (LOG G41), runs over an open `ssh nano4` control socket: `G41_SIF_DIR=<dir with the two SIFs> G41_ACCOUNT=<the NCHC project the plan approved> G41_NANO_USER=<your nano4 user> bash experiments/isolation/run_G41_cross-env-step0.sh stage`, then, with `G41_NANO_USER` still set, `smoke`, `fetch`, `metrics smoke`, `submit`, `fetch` and `metrics`.
+  `python3 probes/g41_metrics_check.py` checks the metrics and bug checks on synthetic runs, without a GPU.
 
 ## Live server
 
