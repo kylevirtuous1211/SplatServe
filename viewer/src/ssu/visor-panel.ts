@@ -67,6 +67,7 @@ export class VisorPanel {
           .visor .msg:empty { display: none; }
           .visor .server-line { display: flex; align-items: center; gap: 8px; font-size: 13px; padding-bottom: 8px;
             border-bottom: 1px solid var(--grid); margin-bottom: 4px; }
+          .visor .server-line[hidden] { display: none; }
           .visor .server-line .ops { display: flex; gap: 4px; }`;
         document.head.appendChild(style);
     }

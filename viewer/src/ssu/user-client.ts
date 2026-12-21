@@ -311,9 +311,9 @@ function connect(resume?: string) {
     };
 }
 
-function showConfig(period: number, quality: number) {
+function showConfig(period: number, quality: number | null) {
     $('s-period').textContent = `${period.toFixed(2)} s`;
-    $('s-quality').textContent = `${quality.toFixed(1)} dB`;
+    $('s-quality').textContent = quality == null ? '未量測' : `${quality.toFixed(1)} dB`;
 }
 
 let retryResume: string | undefined;   // a migration this browser could not follow: 連線 tries it again (30 s)

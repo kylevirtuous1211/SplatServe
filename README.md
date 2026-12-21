@@ -31,10 +31,11 @@ Memory is not the limit: 14 users use 4,884 MiB, about 10% of the card.
 | `bench/` | The measurement harness. `capacity.py` runs N users; `sweep_lib.sh` holds the functions the runners share. |
 | `experiments/<study>/run_G<n>_<slug>.sh` | The runners of the four final experiments: G8 (quality of the released model), G12 (bf16 model), G15 (released against Opt), G16 (Opt+DepthBF16). Each writes its numbers to `outputs/` (untracked). |
 | `experiments/isolation/run_G21_heavy-user-round-robin.sh` | Issue #5's first step: does one user who sends keyframes too fast delay the others, and does serving the users in turn (`--policy rr`) stop it? |
+| `experiments/stateful-recon/` | The first step for two models that remember past frames: G37 (StreamVGGT) and G38 (CUT3R/TTT3R), each one user's per-frame time and memory on our GPU against the published speeds. Each runner's header holds its registration; `bench/streamvggt_step.py` and `bench/cut3r_step.py` hold the per-user step functions, `bench/recon_lib.sh` the measurement hygiene both share. |
 | `probes/` | Checks that the runners call before they time anything: model equivalence, and the server's scheduling (`scheduler_check.py`, `serve_policy_check.py`). |
 | `LOG.md` | The experiment log: question, command, number and what each entry overturns. Read an entry when you need the evidence for a number. |
 | `.claude/rules/` | Rules for coding agents, such as the check before every push. |
-| `docker/` | The StreamSplat image and the TeX image. |
+| `docker/` | The StreamSplat image, the recon image (StreamVGGT and CUT3R/TTT3R, for G37 and G38) and the TeX image. |
 | `docs/reports/progress_2026-11/` | The report's LaTeX source and figures. |
 | `reproduce.sh` | Fetch, build, check and rerun everything below. |
 | `viewer/` | The browser side (#3): WebSplatter plus the user page and the monitor of #20, and a fake server to develop them without a GPU. See [Browser viewer](#browser-viewer). |
@@ -48,11 +49,11 @@ Memory is not the limit: 14 users use 4,884 MiB, about 10% of the card.
 
 ## Reproduce
 
-You need Linux, an NVIDIA GPU, Docker with the NVIDIA Container Toolkit, git, curl, unzip, Python 3 and about 35 GB of disk.
+You need Linux, an NVIDIA GPU, Docker with the NVIDIA Container Toolkit (and BuildKit), git, curl, unzip, Python 3 and about 55 GB of disk.
 
 ```bash
-./reproduce.sh setup        # fetch StreamSplat @ 5d686e9, the weights, the clip and DAVIS 2017; verify every sha256
-./reproduce.sh build        # build the StreamSplat image (about 20 minutes) and the TeX image
+./reproduce.sh setup        # fetch StreamSplat @ 5d686e9, StreamVGGT @ 05682bc, TTT3R @ edd6d8c, the weights, the clip and DAVIS 2017; verify every sha256
+./reproduce.sh build        # build the StreamSplat image (about 20 minutes), the recon image and the TeX image; convert CUT3R's checkpoint
 ./reproduce.sh smoke        # about 10 GPU minutes: PASS/FAIL against the published throughput and quality
 ./reproduce.sh experiments  # rerun the final experiments G8, G12, G15, G16 (about 3 GPU hours), then redraw the two figures
 ./reproduce.sh report       # rebuild the PDF from the committed sources and figures
@@ -65,6 +66,11 @@ You need Linux, an NVIDIA GPU, Docker with the NVIDIA Container Toolkit, git, cu
   After it, `git status docs/reports` shows whether the figures moved.
 - The numbers come from an RTX 6000 Ada. On another GPU, a gate registered for that GPU (G15, G16) may stop a runner; `LOG.md` gives each gate.
 - The AnySplat runs (G1 to G3, the first two rows of the sharing table) are not scripted; the tag's README says what they need.
+- G37 and G38 run in the recon image: `bash experiments/stateful-recon/run_G37_streamvggt-step0.sh` and `run_G38_cut3r-step0.sh`, each with `metrics` to recompute its numbers from `outputs/stateful-recon/`.
+  They start only after G36 has finished, and calibrate against its `depthbf16` step 0: `bash experiments/capacity/run_G36_driver-recheck.sh` writes it to `outputs/capacity/G36/`.
+  Where that runner is absent, `./reproduce.sh smoke` runs the same step 0 into `outputs/reproduce/smoke/`; put `G36_STEP0=outputs/reproduce/smoke/step0 G36_DONE=outputs/reproduce/smoke/metrics.json` in front of either runner to use it.
+  The two runners share a lock (`outputs/stateful-recon/.gpu.lock`), so they never run at the same time.
+  `build` converts CUT3R's checkpoint once, offline, into a plain state_dict (`third_party/weights/cut3r/cut3r_512_dpt_4_64.state_dict.pt`, its sha256 added to `third_party/weights/SHA256SUMS`); nothing loads the original checkpoint, because its loader can run code.
 
 ## Live server
 
@@ -80,6 +86,37 @@ python probes/live_client.py --users 4 --duration 30                      # head
 - `--static` serves the viewer's built pages on the same port; the build must include `user.html` and `monitor.html` as entries.
 - Checked on 2026-12-09 with `probes/live_client.py` against the RTX 6000 Ada: 4 users at 1 Hz got 29 results each, e2e p50 about 53 ms; of 30 users connecting within 6 s, 22 were admitted (worst p95 0.48 s) and 8 refused with 4001.
 - Not a measurement: the numbers above come from one run each; a registered experiment is still to come.
+
+### Choosing a model
+
+Each model runs in its own server process and container on the same GPU, on its own port, and a user picks one by the link they open.
+
+```bash
+bash bench/live.sh --static viewer/dist --no-auto-suspend   # StreamSplat, 127.0.0.1:8765, StreamSplat image
+bash bench/live.sh --model streamvggt --no-auto-suspend     # StreamVGGT, 127.0.0.1:8766, recon image
+bash bench/live.sh --model cut3r --no-auto-suspend          # CUT3R, 127.0.0.1:8767, recon image
+ssh -N -L 8765:127.0.0.1:8765 -L 8766:127.0.0.1:8766 -L 8767:127.0.0.1:8767 <server>   # on each laptop
+```
+
+Each laptop then opens http://localhost:8765/, whose banner links the user page of each model: `user.html?server=ws://localhost:8765`, `8766` and `8767`.
+Only the StreamSplat server needs `--static`, because the pages reach the other two through `?server=`; `monitor.html?server=ws://localhost:8766` watches another server, since `bench/live.sh` lets the pages from 8765 into the other two servers' `/control`.
+The new links need a fresh viewer build (`cd viewer && npm run build`).
+
+- StreamVGGT and CUT3R are point-map models that remember past frames (G37, G38).
+  Each keyframe is one call of the step function checked bitwise against the authors' code (`bench/streamvggt_step.py`, `bench/cut3r_step.py`).
+  `bench/recon_engines.py` draws the current view's depth as one Gaussian per 2x2 pixels in StreamSplat's update format, so the browser needs no change.
+- StreamVGGT keeps frame 0 and the latest `--window` frames (9 by default) in its caches, and takes its depth from the depth head.
+  CUT3R runs in fp32 with the authors' update rule `cut3r`.
+- Opacity comes from the model's confidence, so regions it is unsure of fade into the grey background.
+  These are often the sky and far buildings, and with CUT3R also near surfaces without texture, such as a plain white wall.
+- Suspend and snapshot were checked for every model, and a server refuses a snapshot or a migrating session from another model.
+  Migration between two servers of the same point-map model, and hibernation of a point-map server, have not been run.
+  `bench/live.sh` keeps each point-map model's snapshots in its own folder, `outputs/live/snapshots/<model>/`.
+- With the three servers up, 8766 is StreamVGGT's: a second StreamSplat server to migrate to goes on another port, e.g. `PORT=8768 NAME=splatserve-b bash bench/live.sh`, and `ws://127.0.0.1:8768` replaces `8766` in SplatVisor's migration examples below.
+- The quality on the user page (`--quality`, 17.7 dB by default) is StreamSplat's.
+  No PSNR was measured for StreamVGGT or CUT3R, so their user pages show it as not measured.
+- Checked on 2026-12-12 (functional, not a measurement): each server alone, and the three together, served 2 headless users for 30 s with `probes/live_client.py` (LIVE_CLIENT_OK, no traceback).
+  `probes/recon_gaussians_check.py` checks the conversion on the CPU in the recon image.
 
 ### SplatVisor: each user's session managed like a virtual machine
 
@@ -181,6 +218,8 @@ The browser renderer [WebSplatter](https://github.com/websplatter/WebSplatter) i
 | [LPIPS](https://github.com/richzhang/PerceptualSimilarity) and [torchvision](https://github.com/pytorch/vision) VGG16 weights | BSD-2-Clause, BSD-3-Clause |
 | Test clip from [KITTI-360](https://www.cvlibs.net/datasets/kitti-360/), via AnySplat's examples | CC BY-NC-SA 3.0 |
 | [DAVIS 2017](https://davischallenge.org/davis2017/code.html) trainval 480p | CC BY-NC 4.0 |
+| [StreamVGGT](https://github.com/wzzheng/StreamVGGT) code and [weights](https://huggingface.co/lch01/StreamVGGT) | CC BY-NC-SA 4.0 |
+| [TTT3R](https://github.com/Inception3D/TTT3R) code and the [CUT3R](https://github.com/CUT3R/CUT3R) weights; the recon image's compiled curope kernel derives from them | CC BY-NC-SA 4.0 |
 
 ## License
 

@@ -7,8 +7,10 @@
   </head>
   <body>
     <div id="splatserve-links" class="splatserve-links">
-      SplatServe：這頁是 WebSplatter 的評測頁。即時串流請開
-      <a href="./user.html">使用者頁 user.html</a> 或 <a href="./monitor.html">監控頁 monitor.html</a>；
+      SplatServe：這頁是 WebSplatter 的評測頁。即時串流請選模型開使用者頁：
+      <a href="./user.html?server=ws://localhost:8765">StreamSplat</a>、
+      <a href="./user.html?server=ws://localhost:8766">StreamVGGT</a>、
+      <a href="./user.html?server=ws://localhost:8767">CUT3R</a>，或開 <a href="./monitor.html">監控頁 monitor.html</a>；
       不要按 Start Evaluation（它會把結果送到外部的 bench server）。
     </div>
     <div id="ui-panel-container" class="ui-panel">
