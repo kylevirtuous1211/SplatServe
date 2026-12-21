@@ -2308,6 +2308,116 @@ Nothing. It extends G28: the CPU part G28 measured is now optional.
 
 ---
 
+## G36 - On 2026-12-11, under driver 595.112.07, G16's baseline does not hold: back to back `fast` runs 14% slower (10.02 against 11.64 updates/s) and `depthbf16` 14% on the mean of a stalled and a clean repeat (13.56 against 15.71; -22% and -5%), and neither 10 (`fast`) nor 14 (`depthbf16`) users pass at 1 Hz; G16's own code is as slow, so a code change is not the cause
+
+**Question.**
+G16 and G18 ran under NVIDIA driver 595.91.07.
+An unattended upgrade installed 595.112.07 on 2026-12-05, and its kernel module has been loaded since 2026-12-09 12:45Z.
+Does G16's baseline still hold: each arm's back-to-back rate, the `depthbf16`/`fast` ratio, and the 1 Hz capacity of 10 and 14 users?
+Registered in plan mode as G34 (plan `misty-painting-summit`, step 0), approved 2026-12-09.
+It is G36 because G34 and G35 were taken by open PRs #32 (live server capacity) and #31 (review findings) before it ran; the new number was approved in plan mode on 2026-12-11.
+
+**Setup.**
+- Lane: quotable verification, like G18; the registration and its operational reading are in the runner header, committed before the run (1b2d9c1). Every `meta.json` and every step stamp is at 1b2d9c1, not dirty.
+- Method, as registered:
+  - reproduce.sh's own `smoke()`, with only its output directory changed: G16's step 0 for `fast` and `depthbf16` (one user back to back, 20 updates after 3 warm-ups, 2 repeats, interleaved), then G8's full-precision quality on car-shadow and judo;
+  - the top branch's default settings back to back (OptD with pinned frames and ViT-S depth, G23's `vits` arm, 2 repeats); develop 5adf04e is the top branch, with every PR merged;
+  - a 1 Hz grid with G16's step-2 protocol (60 s, evenly staggered phases, 3 warm-ups, compile off) for `fast` at N = 10, 11 and `depthbf16` at N = 14, 15, interleaved per N, 2 repeats;
+  - `probes/pinned_upload_check.py`, and G31's MPS step 0 (one user, 60 updates, 100% then 35% of the SMs, 2 repeats).
+- Criterion, registered (G18's standard): each arm's rate within ±5% of G16, the ratio within ±5% of 1.350, and capacity still 10 (`fast`) and 14 (`depthbf16`), read as both repeats passing at 10 / 14 and at least one failing at 11 / 15. Report only: the default-settings rate and G31's 35%/100% ratio; `pinned_upload_check` passes by its own assertions.
+- Before the run, after a review of the runner (all in 1b2d9c1, before any timed run):
+  - the quiet-CPU wait passed its load to awk as `load`, a gawk builtin, so it would have waited forever; it was renamed and checked with fake loads below and above 8;
+  - a grid run that `measure` gives up on is a bug (exit 1), never a capacity change;
+  - `/proc/loadavg` is sampled every 5 s while each step runs, a record and not a pass rule;
+  - a GPU dry run (`capacity.py --dry-run` with the default-settings flags, `outputs/scratch/g36-dry`) passed; not a result.
+- CPU: the 10-minute quiet wait ended at 09:26:08Z (60 samples, last 1-minute load 0.35). The largest 1-minute load while each step ran: pinned check 0.43, smoke 3.71, default settings 2.27, grid 6.93, MPS 6.55.
+- Run 2026-12-11 09:26:18-09:53:28Z on the RTX 6000 Ada (a VMware guest with the GPU passed through), default clocks, driver 595.112.07 in every stamp, image streamsplat:5d686e9 sha256:1d92e87c0ede. 18 timed runs, none redone, `foreign_procs` empty in all, no crash or OOM.
+- Added after the result, not registered, no pass rule (b45a12c): a matched control for the code.
+  G16's step 0 for both arms at the tag's code (`full-2026-11-25`, the published code, in a detached worktree) and at this commit's, interleaved per arm and repeat, 2 repeats.
+  Run 09:54:48-10:02:50Z, largest 1-minute load 4.23; 8 runs, none redone, none contaminated; `meta.json` at 1c8fb29 (the tag) and b45a12c, not dirty.
+- Added to `metrics` after a review of this entry, no new run (7c5a519): each smoke repeat's `depthbf16`/`fast` ratio, its per-update service and `nvidia-smi` samples, and the grid's and the post-hoc control's ratios.
+
+**Command.**
+```
+bash experiments/capacity/run_G36_driver-recheck.sh           # resumable; the registered steps
+bash experiments/capacity/run_G36_driver-recheck.sh control   # the post-hoc control, not registered
+bash experiments/capacity/run_G36_driver-recheck.sh metrics   # re-derives outputs/capacity/G36/metrics.json, which holds every number below
+```
+
+**Result.**
+
+| Back to back | G36 runs | G36 mean | G16 | Change |
+|---|---|---|---|---|
+| `fast`, updates/s | 10.02, 10.02 | 10.02 | 11.64 | -13.9% |
+| `depthbf16`, updates/s | 12.22, 14.89 | 13.56 | 15.71 | -13.7% |
+| ratio | 1.220, 1.486 | 1.353 | 1.350 | +0.2% |
+
+- Service p50: `fast` 98.6 and 99.0 ms, of which the depth stage 54.3 and 54.7 ms; `depthbf16` 66.7 and 65.9 ms, depth stage 30.2 and 28.9 ms.
+- `depthbf16` r1 stalled in its last 6 updates: the first 14 took 62-79 ms of service (depth stage 27-42 ms), the last 6 took 91-141 ms (depth stage 56-105 ms).
+  The one `nvidia-smi` sample inside the stall read 26% GPU utilization, against 96-98% in the other `depthbf16` samples of both repeats, so the GPU sat mostly idle.
+  No foreign process was on the GPU and the 1-minute load was 2.0-2.1 (`smoke/loadavg.txt`), so the runner, which redoes only runs with a foreign GPU process, kept the run, and the registered mean includes it; it was not redone, and its cause was not recorded.
+- Alone, `depthbf16` r1 is 12.22 updates/s (-22.2%) and r2 14.89 (-5.3%); G16's two repeats differ by 1.6%.
+  The post-hoc control's four `depthbf16` runs gave 13.31-13.99 (-11% to -15%).
+- Per repeat the ratio is 1.220 (-9.7%) and 1.486 (+10.1%), both outside ±5%; only their mean lands at 1.353, so the smoke alone does not pin the ratio down.
+  Two unregistered measures put it within 5%: the post-hoc control below (1.399 at the tag's code, 1.384 at this commit's), and the grid's served rates at N = 15 (`depthbf16`) over N = 11 (`fast`), 1.442 against G16's 1.435 at the same points (+0.4%).
+- Quality: all 64 windows of car-shadow and judo equal G8's bitwise (largest change 0.0 dB). The computation is unchanged; only its speed moved.
+
+1 Hz grid (pass = p95 <= 1 s with 60/60 updates and no OOM):
+
+| Arm, N | G36 r1; r2: verdict, worst p95 (s), fewest updates | Served (updates/s) | Service p50 (ms) | G16 r1; r2 |
+|---|---|---|---|---|
+| `fast`, 10 | fail 2.34 58/60; fail 3.15 57/60 | 9.61, 9.48 | 103.0, 104.6 | pass 0.094; pass 0.100 |
+| `fast`, 11 | fail 8.08 52/60; fail 7.92 52/60 | 9.49, 9.52 | 104.2, 104.0 | fail 3.62; fail 3.59 |
+| `depthbf16`, 14 | fail 2.03 59/60; fail 1.84 59/60 | 13.54, 13.56 | 72.4, 72.2 | pass 0.074; pass 0.087 |
+| `depthbf16`, 15 | fail 5.25 55/60; fail 4.85 55/60 | 13.65, 13.77 | 72.6, 71.8 | pass 0.376; fail 1.130 |
+
+- Saturated, the server now serves 9.5-9.6 updates/s with `fast` and 13.5-13.8 with `depthbf16`, below the 10 and 14 the users ask for, so both arms fail at G16's capacity.
+- N below 10 and 14 was not run, so the new capacities are not measured; the served rates put them at most 9 and 13.
+
+Report only (no registered threshold):
+- Default settings (OptD, pinned frames, ViT-S): 22.41 and 22.41 updates/s, 0.911x G23's `vits` (24.52, 24.67); service p50 44.5 ms, depth stage 6.9-7.0 ms.
+- G31's MPS step 0: 14.99 and 15.05 updates/s at 100% of the SMs, 11.45 and 11.42 at 35%; ratio 0.761 against G31's 0.72 (16.32 and 11.73).
+- `pinned_upload_check`: PINNED_UPLOAD_OK.
+
+Post-hoc control (not registered; updates/s back to back):
+
+| Arm | Tag's code, runs | This commit's, runs | This commit / tag | Tag against G16 |
+|---|---|---|---|---|
+| `fast` | 10.21, 9.66 | 9.84, 9.74 | 0.985 | -14.6% |
+| `depthbf16` | 13.81, 13.99 | 13.78, 13.31 | 0.975 | -11.5% |
+
+- G16's published code is as slow today as develop's, so the changes to `bench/capacity.py` since the tag are not the cause.
+  What is left is the driver or another change to the machine since G18 (2026-11-25), which this design cannot separate.
+
+**Null.**
+G16's raw numbers, read by the runner from tag `full-2026-11-25` (`results/capacity/G16/metrics.json`), and G8's windows from the same tag (`results/streamsplat-repro/G8/windows.jsonl`).
+For the post-hoc control: the tag's code run in the same half hour, which differs from develop's run in the code alone; a matched control for the code, not for the driver.
+
+**Against the registered criterion.**
+- Each arm's rate within ±5% of G16: **FAIL** (-13.9%, -13.7%); `depthbf16` r2, the repeat without the stall, is -5.3% alone, still outside.
+- The ratio within ±5% of 1.350: **PASS** (1.353, +0.2%), on the mean of the repeats as registered; per repeat 1.220 and 1.486, both outside, because `depthbf16` r1 stalled.
+- Capacity still 10 (`fast`): **FAIL** (both repeats fail at 10, worst p95 2.34 and 3.15 s).
+- Capacity still 14 (`depthbf16`): **FAIL** (both repeats fail at 14, worst p95 2.03 and 1.84 s).
+- The criterion does not hold. By the registration, every main result must be re-run under the new driver before its numbers are quoted again.
+
+**Cost.**
+27 min of GPU wall clock for the registered steps (09:26-09:53Z) after the 10-minute quiet wait, 8 min for the post-hoc control and about 1 min for the dry run; about 2 h of waiting for another project's GPU job beforehand; the lab's own GPU, no charge.
+
+**What it does not show.**
+- That the driver is the cause. The code is ruled out; the driver, the VM host and the GPU's state all changed together since 2026-11-25. Rolling the driver back (needs root) or a second machine on 595.112.07 would separate them.
+- The new capacities: N below 10 and 14 was not run.
+- Why `depthbf16` r1 stalled with the GPU mostly idle: the runner records no host or clock trace.
+- A lead, not tested: spot `nvidia-smi` samples during the grid showed the software power cap active and the SM clock below its maximum. The runner records no clocks, and G16's clocks were not recorded, so this says nothing yet about the cause.
+
+**What it overturns.**
+- G16's numbers as a description of this machine today: back to back is 14% slower in both arms, and neither registered capacity holds. G16 itself is not retracted; it measured the machine as it then was, and G18 reproduced it within 3.0% on 2026-11-25 under 595.91.07.
+- What survives this check: the quality (bitwise equal) and, less firmly, the `depthbf16`/`fast` ratio.
+  The registered mean passes (1.353 against 1.350) only by averaging a stalled repeat with a clean one; the post-hoc control (1.384, 1.399) and the grid's served rates (1.442 against G16's 1.435) also put it within 5%.
+  The MPS share ratio moved from 0.72 to 0.76 (report only).
+- The main results' absolute numbers (updates/s, capacities) are not to be quoted for this machine until they are re-run under the current driver, as the registration says.
+
+---
+
 ## G35 - G32's premium users kept a short tail by winning pass ties on rank, not by their weights: simulated, their worst p95 is 0.219 s only with ties by rank at ranks 0-5, and 0.807-0.824 s otherwise; G27's and G29's `elastic` arms without phase served and timed releases from before the configuration change, 1.0-3.4% of their updates in a replay, and no G27 or G29 run checked the releases still waiting at a leave
 
 **Question.**
@@ -4250,6 +4360,7 @@ bash experiments/partial-update/run_G66_s2tok-partial-stride.sh metrics    # out
 | Running the JPEG decode on its own thread keeps back-to-back StreamSplat at 0.97-1.02x pre-decoded frames (G30 P1) | G30 | 0.969x; with `--period 0` every release is at go, so the thread decodes ahead, yet its CPU time still slows the loop. |
 | Decoding each keyframe in the GPU loop on the CPU keeps the worst p95 within 0.05 s of pre-decoded frames (G30 P4, reported) | G30 | 0.11-0.76 s against 0.07 at 11-13 users: the inline decode's p99 is 31 ms; on a thread the tail matches. |
 | Capping the heavy user's process at 35% of the SMs costs 5-25% of the updates served with round-robin, and leaves the heavy user 2-5 updates/s against 4.5-5.5 (G31 P4) | G31 | 4.3% (15.1 against 15.8 /s); the heavy user got 5.1 /s under the cap and 5.8 under round-robin, all just outside in the cap's favour. |
+| G16's baseline holds on this machine under driver 595.112.07: each arm within 5% of 11.64 and 15.71 updates/s back to back, capacity 10 (`fast`) and 14 (`depthbf16`) at 1 Hz (G36, registered as G34) | G36 | -13.9% and -13.7% (`depthbf16` -22.2% and -5.3% per repeat, r1 stalled in its last 6 updates); 10 and 14 fail in both repeats (served 9.5-9.6 and 13.5-13.8 updates/s). G16's own code is as slow (post-hoc), so the cause is the driver or the machine, not separated. |
 | Under 15% overload, weights keep 6 premium users at weight 4 within the SLO at worst p95 0.16-0.24 s while 12 best-effort users absorb the overload (G32 title, P4) | G35 | The short tail came from ordering equal passes by rank with the premium users at ranks 0-5: simulated 0.219 s, against 0.807-0.824 s at ranks 12-17 or with ties by release; GPU re-run pending. |
 | Elastic upgrades take the latency headroom, one saturated `elastic` run of two fails (1.000 s), so G27 P2 is refuted; and P4's `elastic` worst p95 0.48-1.00 s (G27) | G35 | Withdrawn until re-run: the `elastic` arm without `--phase` served releases back-filled from before a configuration change; admissions, qualities and the `floor` arm's latencies stand. |
 | Without phase, elastic upgrades miss the SLO in 3 of 4 runs (`elastic` worst p95 0.918-1.062 s), and G29 P4's jitter `elastic` range is refuted at 1.059-1.062 s (G29) | G35 | Withdrawn until re-run, as for G27; replayed under the rule now, jitter `elastic` passes at 0.343 s. The other three arms' latencies stand. |
