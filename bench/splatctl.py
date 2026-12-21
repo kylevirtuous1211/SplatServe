@@ -40,7 +40,8 @@ def show(reply):
         print(f"{'rank':>4}  {'state':<9} {'profile':<7} {'period':>6} {'weight':>6} {'quality':>7}  idle  features")
         for u in sorted(reply["users"], key=lambda u: u["rank"]):
             print(f"{u['rank']:>4}  {u['state']:<9} {u['profile']:<7} {u['period']:>5.2f}s {u['weight']:>6.1f} "
-                  f"{u['quality']:>5.1f}dB  {'yes' if u['idle'] else 'no ':<4}  {u['state_bytes'] / 2**20:.1f} MiB")
+                  f"{'-' if u['quality'] is None else format(u['quality'], '.1f') + 'dB':>7}  {'yes' if u['idle'] else 'no ':<4}  "
+                  f"{u['state_bytes'] / 2**20:.1f} MiB")
     elif reply.get("cmd") == "migrate" and reply.get("ok"):
         t = reply["times"]
         ms = lambda a, b: (t[b] - t[a]) * 1000

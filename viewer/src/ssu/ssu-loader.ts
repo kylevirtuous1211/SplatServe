@@ -1,5 +1,7 @@
-// Loads one SSU1 update (a StreamSplat update) into the same PLYObject the PLY loader returns,
-// so WebSplatter's renderers draw it unchanged. All conversion rules are in ./ssu.ts.
+// Loads one SSU1 update (a StreamSplat update or a static scene) into the same PLYObject the PLY
+// loader returns, so WebSplatter's renderers draw it unchanged. All conversion rules are in ./ssu.ts.
+// A static stream's buffers hold header.capacity Gaussians from the first update on, so every later
+// update fits in place (ssu-apply.ts); the rows past count stay zero, and the renderer drops them.
 //
 // URL parameters (all optional):
 //   ssu_t=1          time to draw, 0 = older keyframe, 1 = newer keyframe (StreamSplat's keyframe PSNR is at 0 and 1)
@@ -11,7 +13,7 @@
 import type { PLYObject } from '../ply-loader';
 import { log } from '../utils/simple-console';
 import { PadTo4Bytes } from '../utils/util';
-import { parseSsu, evaluateAt, GS_STRIDE, SH_STRIDE, DEPTH_SQUASH, DEPTH_3D, DIST_3D, PIVOT_D, type EvaluateOptions } from './ssu';
+import { parseSsu, evaluateAt, evaluateStatic, shStride, GS_STRIDE, DEPTH_SQUASH, DEPTH_3D, DIST_3D, PIVOT_D, type EvaluateOptions, type Evaluated, type SsuHeader, type SsuUpdate } from './ssu';
 import { firstExternalUpdate } from './ssu-external';
 
 export type SsuView = '3d' | 'flat';
@@ -33,7 +35,15 @@ export function ssuOptionsFromUrl(params: URLSearchParams): { t: number } & Eval
     };
 }
 
-export async function loadSsuFromURL(url: string, device: GPUDevice, params: URLSearchParams): Promise<PLYObject> {
+function staticCapacityRows(update: SsuUpdate): Evaluated {
+    const capacity = update.header.capacity!;
+    const gaussian = new Float32Array(capacity * GS_STRIDE);
+    const sh = new Float32Array(capacity * shStride(update.header.sh_degree!));
+    evaluateStatic(update, gaussian, sh);
+    return { numPoints: capacity, gaussian, sh, hidden: 0 };
+}
+
+export async function loadSsuFromURL(url: string, device: GPUDevice, params: URLSearchParams): Promise<{ pc: PLYObject; header: SsuHeader }> {
     const opts = ssuOptionsFromUrl(params);
     const external = params.get('ssu_external') === '1';
     log(external ? 'waiting for the first SSU1 update from the page...' : `loading SSU1 update from URL... : ${url}`);
@@ -49,14 +59,17 @@ export async function loadSsuFromURL(url: string, device: GPUDevice, params: URL
     const t1 = performance.now();
 
     const update = parseSsu(buffer);
+    const h = update.header;
+    const isStatic = h.kind === 'static';
+    const shDegree = isStatic ? h.sh_degree! : 0;
     const t2 = performance.now();
-    const ev = evaluateAt(update, opts.t, opts);
+    const ev = isStatic ? staticCapacityRows(update) : evaluateAt(update, opts.t, opts);
     const t3 = performance.now();
 
-    const h = update.header;
-    log(`📦 SSU1 ${h.format}, user ${h.user}, keyframe ${h.keyframe}, ${h.count} Gaussians, ${(buffer.byteLength / 1e6).toFixed(2)} MB`);
-    log(`⏱️ fetch ${(t1 - t0).toFixed(1)} ms, parse ${(t2 - t1).toFixed(1)} ms, evaluate at t=${opts.t} ${(t3 - t2).toFixed(1)} ms`);
-    log(`🙈 ${ev.hidden} Gaussians outside StreamSplat's depth range, not drawn; showing ${opts.only}`);
+    const kind = isStatic ? ` static scene (capacity ${h.capacity}, SH degree ${shDegree})` : '';
+    log(`📦 SSU1 ${h.format}${kind}, user ${h.user}, keyframe ${h.keyframe}, ${h.count} Gaussians, ${(buffer.byteLength / 1e6).toFixed(2)} MB`);
+    log(`⏱️ fetch ${(t1 - t0).toFixed(1)} ms, parse ${(t2 - t1).toFixed(1)} ms, evaluate${isStatic ? '' : ` at t=${opts.t}`} ${(t3 - t2).toFixed(1)} ms`);
+    if (!isStatic) log(`🙈 ${ev.hidden} Gaussians outside StreamSplat's depth range, not drawn; showing ${opts.only}`);
 
     const gaussian_3d_buffer = device.createBuffer({
         label: 'ssu 3d gaussians data buffer',
@@ -71,8 +84,8 @@ export async function loadSsuFromURL(url: string, device: GPUDevice, params: URL
     });
     device.queue.writeBuffer(sh_buffer, 0, ev.sh);
 
-    return {
-        sh_degree: 0,
+    const pc: PLYObject = {
+        sh_degree: shDegree,
         num_points: ev.numPoints,
         ply_precision: 'f32',   // f16 would round StreamSplat's small covariances (about 1e-5) badly
         gaussian_3d_buffer,
@@ -80,6 +93,7 @@ export async function loadSsuFromURL(url: string, device: GPUDevice, params: URL
         gaussian_cpu: ev.gaussian,
         sh_cpu: ev.sh,
         gs_stride: GS_STRIDE,
-        sh_stride: SH_STRIDE,
+        sh_stride: shStride(shDegree),
     };
+    return { pc, header: h };
 }

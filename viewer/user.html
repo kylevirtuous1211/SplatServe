@@ -1,84 +1,141 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SplatServe User</title>
   <link rel="stylesheet" href="/src/ssu/ui.css" />
   <style>
-    main { grid-template-columns: minmax(0, 1fr) 340px; }
-    .view::before { content: "連線後，第一個重建結果會出現在這裡"; }
+    main { grid-template-columns: minmax(0, 1fr) 360px; }
+    #connect { flex: 1 1 100%; }
+    .view::before { content: "Your first reconstruction appears here once you connect"; }
+    #model[hidden] { display: none; }
+    @media (max-width: 760px) {
+      body > header { flex-wrap: wrap; height: auto; padding: 12px 16px; row-gap: 10px; }
+      #model:not([hidden]) ~ #server-chip { display: none; }
+    }
+    /* The camera pad: thumb-sized keys under the view; a held key keeps moving the camera. */
+    .pad { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin: 0 14px 16px; }
+    .cluster { display: grid; grid-template-columns: repeat(3, 48px); grid-template-rows: auto 48px 48px; gap: 6px; }
+    .cluster .cap { grid-column: 1 / -1; text-align: center; font-size: 11px; font-weight: 800; letter-spacing: 1.2px;
+      text-transform: uppercase; color: var(--ink-2); }
+    .key { width: 48px; height: 48px; padding: 0; border: 0; border-radius: 14px; background: var(--page); color: var(--ink-1);
+      box-shadow: var(--raised-sm); display: grid; place-items: center; cursor: pointer; touch-action: none;
+      user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+    .key svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round;
+      stroke-linejoin: round; pointer-events: none; }
+    .key.held { box-shadow: var(--pressed); color: var(--accent-ink); }
+    .key.gap { visibility: hidden; }
+    @media (max-width: 760px) {
+      .pad { flex-wrap: wrap; justify-content: space-around; row-gap: 12px; }
+    }
+    /* A phone on its side is too short for the pad under the view: the pad moves to the view's right. */
+    @media (orientation: landscape) and (max-height: 520px) {
+      body > header { height: 52px; }
+      header .sub, #model:not([hidden]) ~ #server-chip { display: none; }
+      main > section.panel { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+      main > section.panel > .panel-head { grid-column: 1 / -1; }
+      .view { aspect-ratio: auto; height: calc(100vh - 150px); margin-bottom: 12px; }
+      .pad { flex-direction: column; justify-content: center; gap: 10px; margin: 0 14px 12px 0; }
+      .cluster { grid-template-rows: 48px 48px; }
+      .cluster .cap { display: none; }
+    }
   </style>
 </head>
 <body>
   <header>
     <h1>SplatServe</h1>
-    <span class="sub">使用者 · 即時 3D 重建</span>
+    <span class="sub">Live 3D reconstruction</span>
     <span class="spacer"></span>
-    <span class="chip" id="conn"><span class="dot"></span><span id="conn-text">未連線</span></span>
+    <div class="seg" id="model" role="group" aria-label="Model" hidden></div>
+    <span class="chip" id="conn"><span class="dot"></span><span id="conn-text">Not connected</span></span>
     <span class="chip" id="server-chip">–</span>
   </header>
   <main>
     <section class="panel">
       <div class="panel-head">
         <span class="swatch" id="swatch" style="background: var(--ink-3)"></span>
-        <span class="name" id="who">重建結果</span>
+        <span class="name" id="who">Reconstruction</span>
         <span class="metrics">
           <span>keyframe <b id="m-kf">–</b></span>
-          <span>拍照到畫出 <b id="m-e2e">–</b> ms</span>
+          <span>capture to display <b id="m-e2e">–</b> ms</span>
           <span><b id="m-fps">–</b> fps</span>
         </span>
       </div>
-      <div class="view"><iframe id="viewer" title="重建結果"></iframe></div>
+      <div class="view"><iframe id="viewer" title="Reconstruction"></iframe></div>
+      <div class="pad" id="pad">
+        <div class="cluster" role="group" aria-label="Move">
+          <span class="cap">Move</span>
+          <span class="key gap"></span>
+          <button class="key" data-act="forward" aria-label="Forward" title="Forward"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+          <span class="key gap"></span>
+          <button class="key" data-act="left" aria-label="Left" title="Left"><svg viewBox="0 0 24 24"><path d="M19 12H5M12 5l-7 7 7 7"/></svg></button>
+          <button class="key" data-act="back" aria-label="Back" title="Back"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12l7 7 7-7"/></svg></button>
+          <button class="key" data-act="right" aria-label="Right" title="Right"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></svg></button>
+        </div>
+        <div class="cluster" role="group" aria-label="Look">
+          <span class="cap">Look</span>
+          <button class="key" data-act="turnLeft" aria-label="Turn left" title="Turn left"><svg viewBox="0 0 24 24"><path d="M9 13L4 8l5-5M4 8h10a6 6 0 0 1 0 12h-3"/></svg></button>
+          <button class="key" data-act="up" aria-label="Up" title="Up"><svg viewBox="0 0 24 24"><path d="M6 13l6-6 6 6M6 19l6-6 6 6"/></svg></button>
+          <button class="key" data-act="turnRight" aria-label="Turn right" title="Turn right"><svg viewBox="0 0 24 24"><path d="M15 13l5-5-5-5M20 8H10a6 6 0 0 0 0 12h3"/></svg></button>
+          <button class="key" id="cam-reset" aria-label="Reset view" title="Reset view"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8M5 10v10h14V10"/></svg></button>
+          <button class="key" data-act="down" aria-label="Down" title="Down"><svg viewBox="0 0 24 24"><path d="M6 5l6 6 6-6M6 11l6 6 6-6"/></svg></button>
+          <span class="key gap"></span>
+        </div>
+      </div>
     </section>
     <aside>
       <div class="panel">
-        <div class="panel-head"><span class="card-title">輸入</span></div>
+        <div class="panel-head"><span class="card-title">Input</span></div>
         <div class="card-body">
           <div class="media" id="media">
             <video id="video" autoplay muted playsinline></video>
             <canvas id="pattern" width="512" height="288" hidden></canvas>
           </div>
           <div class="controls">
-            <div class="seg" role="group" aria-label="輸入來源">
-              <button id="src-camera" class="on">相機</button>
-              <button id="src-file" title="沒有相機時，用這台電腦裡的一段影片當輸入">影片檔</button>
-              <button id="src-sample" title="KITTI-360 的真實街景影片（我們量測用的同一段），由 server 提供">範例影片</button>
+            <div class="seg" role="group" aria-label="Input source">
+              <button id="src-camera" class="on">Camera</button>
+              <button id="src-file" title="No camera? Use a video on this computer as the input">Video file</button>
+              <button id="src-sample" title="A real KITTI-360 street video (the clip our measurements use), served by the server">Sample video</button>
             </div>
             <input type="file" id="file-input" accept="video/*" hidden />
             <span class="spacer" style="flex:1"></span>
-            <button class="btn primary" id="connect">連線</button>
+            <button class="btn" id="game" aria-pressed="false" title="The scan game: a meter of how much new the model keeps finding, and a wave when it finds nothing new. Choose before connecting.">Game</button>
+            <button class="btn" id="clear" title="Delete the scene, here and on the server; the next frames start a new one">Clear</button>
+            <button class="btn primary" id="connect">Connect</button>
           </div>
-          <div class="note" id="input-note">server 要求時拍一張，從畫面中間裁成 512 × 288 的 JPEG 上傳。</div>
+          <div class="note" id="input-note">When the server asks, one frame is taken, center-cropped to 512 × 288 and uploaded as a JPEG.</div>
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><span class="card-title">狀態</span></div>
+        <div class="panel-head"><span class="card-title">Status</span></div>
         <div class="card-body">
           <div class="kv">
-            <span>使用者編號</span><span id="s-rank">–</span>
-            <span>工作階段</span><span id="s-state">–</span>
-            <span>每幾秒一張</span><span id="s-period">–</span>
-            <span>預期畫質</span><span id="s-quality">–</span>
-            <span>已上傳</span><span id="s-sent">0</span>
-            <span>已畫出</span><span id="s-shown">0</span>
-            <span>套用一包</span><span id="s-apply">–</span>
+            <span>User</span><span id="s-rank">–</span>
+            <span>Session</span><span id="s-state">–</span>
+            <span>Keyframe period</span><span id="s-period">–</span>
+            <span>Expected quality</span><span id="s-quality">–</span>
+            <span>Uploaded</span><span id="s-sent">0</span>
+            <span>Shown</span><span id="s-shown">0</span>
+            <span>Apply per result</span><span id="s-apply">–</span>
+            <span id="scan-k" hidden>Scan</span><span id="scan-v" hidden><meter id="scan-meter" min="0" max="1" value="0"></meter> <span id="scan-pct">0%</span></span>
           </div>
           <div class="note" id="state-note" hidden></div>
-          <div class="section-head"><span class="t">規格</span><span class="c">S / M / L：每 2 / 1 / 0.5 秒一張</span></div>
-          <div class="seg" id="profile" role="group" aria-label="規格">
-            <button data-p="S" title="每 2 秒一張，畫質較低，GPU 用得少">S</button>
-            <button data-p="M" title="每秒一張（預設）">M</button>
-            <button data-p="L" title="每 0.5 秒一張，畫質較高，GPU 用兩倍">L</button>
+          <div class="section-head"><span class="t">Profile</span><span class="c">S / M / L: a keyframe every 2 / 1 / 0.5 s</span></div>
+          <div class="seg" id="profile" role="group" aria-label="Profile">
+            <button data-p="S" title="A keyframe every 2 s: lower quality, less GPU">S</button>
+            <button data-p="M" title="A keyframe every second (default)">M</button>
+            <button data-p="L" title="A keyframe every 0.5 s: higher quality, twice the GPU">L</button>
           </div>
-          <div class="section-head"><span class="t">拍照到畫出</span><span class="c">近 60 張 · 刻度 0–500 ms</span></div>
+          <div class="section-head"><span class="t">Capture to display</span><span class="c">last 60 · scale 0–500 ms</span></div>
           <div id="e2e-spark"></div>
-          <div class="note">在這台電腦上量：收到拍照要求到第一次畫出那個結果。</div>
+          <div class="note">Measured on this computer, from the capture request to the first time its result is drawn.</div>
         </div>
       </div>
     </aside>
   </main>
   <div id="tip"></div>
+  <div id="wave" hidden><span>Domain Expansion</span></div>
   <script type="module" src="/src/ssu/user-client.ts"></script>
 </body>
 </html>
