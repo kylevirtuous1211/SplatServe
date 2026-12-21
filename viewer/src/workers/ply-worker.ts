@@ -1,9 +1,9 @@
 /// <reference lib="webworker" />
 
-import { mat3, Quat, quat, Vec3, vec3 } from 'wgpu-matrix';
+import { quat, vec3 } from 'wgpu-matrix';
 import type { ReorderMethod } from '../reorder-types';
 import { INRIAV1PlyParser } from '../utils/loaders/ply/INRIAV1PlyParser';
-import { PadTo4Bytes, sigmoid } from '../utils/util';
+import { PadTo4Bytes, sigmoid, build_cov } from '../utils/util';
 
 const SH_C0 = Math.sqrt(1 / (4 * Math.PI));
 
@@ -15,17 +15,6 @@ const [
 ] = BaseFieldsToReadIndexes as unknown as number[];
 
 const gs_stride = 10; // 3 pos, 1 opacity, 6 cov
-
-function build_cov(rot: Quat, scale: Vec3): number[] {
-    const r = mat3.fromQuat(rot);
-    const s = mat3.identity();
-    s[0] = scale[0];
-    s[5] = scale[1];
-    s[10] = scale[2];
-    const l = mat3.mul(r, s);
-    const m = mat3.mul(l, mat3.transpose(l));
-    return [m[0], m[1], m[2], m[5], m[6], m[10]];
-}
 
 // Message types
 type PrecisionMode = 'f16' | 'f32';

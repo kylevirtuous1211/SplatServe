@@ -118,6 +118,23 @@ The new links need a fresh viewer build (`cd viewer && npm run build`).
 - Checked on 2026-12-12 (functional, not a measurement): each server alone, and the three together, served 2 headless users for 30 s with `probes/live_client.py` (LIVE_CLIENT_OK, no traceback).
   `probes/recon_gaussians_check.py` checks the conversion on the CPU in the recon image.
 
+### S2Tok: each user's whole scene
+
+S2Tok (G43) keeps a scene memory per user, up to 4000 tokens, and every update carries the user's whole scene so far (a static SSU1 update, `docs/update-format.md`).
+
+```bash
+bash bench/live.sh --model s2tok --static viewer/dist   # 127.0.0.1:8768, the s2tok-live image (docker/s2tok-live)
+```
+
+- One user's whole scene reaches a browser at one update per second: about 115 ms of server time and 1.5 MB per update, 28 ms to apply in the page, and the viewer draws it as gsplat does, at 58 dB PSNR between the two (G44b, `experiments/whole-scene/run_G44b_s2tok-step0.sh`).
+- An update grows from about 60 ms to 157 ms as the scene memory fills, then stays flat.
+- On the RTX 6000 Ada the server serves 5 users with full scenes at one update per second, and 6 fail (G48, `experiments/capacity/run_G48_s2tok-capacity-full.sh`; G45b, `experiments/capacity/run_G45b_s2tok-capacity.sh`, measured the same 5 on a scene that fills late).
+- The admission charges every user the cost of an empty scene, so 10 users joining at once are all admitted and all miss the SLO (G46, `experiments/capacity/run_G46_s2tok-admission.sh`).
+  Keep a demo at 5 phones.
+- SplatVisor keeps each full scene through suspend and migration; hibernation takes about 4.2 s and wake 1.7 s for the 10.8 GiB process (G47, `experiments/visor/run_G47_s2tok-visor.sh`).
+- `probes/live_client.py --video <photo folder> --frames 0 --bounce` sends a folder of photos, as the capacity runners do; `probes/live_client_check.py` checks its frame choice on the CPU.
+- `probes/static_ssu_write.py` writes static updates from S2Tok scene snapshots, so the viewer can be tested without the server.
+
 ### SplatVisor: each user's session managed like a virtual machine
 
 The live server keeps one session per user: the feature cache StreamSplat carries from one keyframe to the next (24.3 MiB on the GPU) plus a share of the GPU.

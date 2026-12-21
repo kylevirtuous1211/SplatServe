@@ -49,9 +49,9 @@ let fileUrl: string | null = null;
 const INPUT_NOTE = $('input-note').textContent ?? '';
 const NOTES: Record<Source, string> = {
     camera: INPUT_NOTE,
-    file: '影片檔：從這段影片目前播到的畫面裁 512 × 288 上傳，影片會循環播放。',
-    sample: '範例影片：KITTI-360 的真實街景（車上相機往前開，G34–G40 量測用的同一段），由 server 提供、循環播放。',
-    pattern: '測試圖：平面的漸層、移動的圓和時鐘（G28、G33 的量測用這張）。',
+    file: 'Video file: the frame playing when the server asks is cropped to 512 × 288 and uploaded; the video loops.',
+    sample: 'Sample video: a real KITTI-360 street (a car camera driving forward, the clip G34-G40 measure with), served by the server and looped.',
+    pattern: 'Test pattern: a flat gradient, a moving disc and a clock (the picture G28 and G33 measure with).',
 };
 
 async function startCamera(): Promise<boolean> {
@@ -64,7 +64,7 @@ async function startCamera(): Promise<boolean> {
         await video.play();
         return true;
     } catch (err) {
-        warn(`開不了相機（${(err as Error).name}），改用範例影片。`);
+        warn(`Could not open the camera (${(err as Error).name}); using the sample video instead.`);
         return false;
     }
 }
@@ -97,9 +97,9 @@ const startFile = (file: File) => startVideo(URL.createObjectURL(file));
 // A video the browser cannot play: say so and upload the flat test picture instead of a silent fallback.
 function videoFailed() {
     if (source === 'file') {
-        void setSource('sample').then(() => warn('這個影片檔瀏覽器播不了（格式或編碼不支援），改用範例影片；可以換一個 MP4 / WebM 檔。'));
+        void setSource('sample').then(() => warn('The browser cannot play this video file (format or codec); using the sample video instead. Try an MP4 or WebM file.'));
     } else if (source === 'sample') {
-        void setSource('pattern').then(() => warn('這個 server 沒有提供範例影片（/sample.mp4），改用平面測試圖。'));
+        void setSource('pattern').then(() => warn('This server has no sample video (/sample.mp4); using the flat test pattern instead.'));
     }
 }
 video.addEventListener('error', () => { if (fileUrl) videoFailed(); });
@@ -189,10 +189,18 @@ const viewer = $('viewer') as HTMLIFrameElement;
 viewer.src = `./?model_url=stream.ssu&ssu_external=1&ssu_label=0${viewerQuery(params)}`;
 let viewerReady = false;
 let waiting: ArrayBuffer | null = null;
+let clearing = false;   // a reset is on its way to the server: results of the old scene are still arriving
 
 function toViewer(buffer: ArrayBuffer) {
     if (!viewerReady) { waiting = buffer; return; }
     viewer.contentWindow!.postMessage({ type: 'ssu', buffer }, window.location.origin, [buffer]);
+}
+
+function clearViewer() {
+    viewerReady = false;
+    waiting = null;
+    viewer.classList.remove('ready');
+    viewer.contentWindow!.location.reload();
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -202,7 +210,7 @@ let ws: WebSocket | null = null;
 let rank = -1, sent = 0, shownCount = 0;
 const captureTime = new Map<number, number>();   // keyframe -> when the capture request arrived
 const e2eHistory: number[] = [];
-const e2eSpark = sparkline('var(--series-1)', 500, (v) => `${v.toFixed(0)} ms`, '張');
+const e2eSpark = sparkline('var(--series-1)', 500, (v) => `${v.toFixed(0)} ms`, 'frame');
 $('e2e-spark').appendChild(e2eSpark.el);
 
 function setConn(text: string, cls: '' | 'live' | 'wait' | 'bad') {
@@ -210,14 +218,14 @@ function setConn(text: string, cls: '' | 'live' | 'wait' | 'bad') {
     $('conn').className = `chip ${cls}`;
 }
 
-const CLOSE_TEXT: Record<number, string> = { 1000: '已結束', 1011: 'server 出錯', 4001: 'server 已滿，被拒絕', 4002: '參數無效，被拒絕', 4003: '被管理者踢出', 4004: '已搬到別的 server', 4005: '搬移逾時', 1006: '連線中斷' };
+const CLOSE_TEXT: Record<number, string> = { 1000: 'Ended', 1011: 'Server error', 4001: 'Server full, rejected', 4002: 'Invalid parameters, rejected', 4003: 'Removed by the operator', 4004: 'Moved to another server', 4005: 'Migration timed out', 1006: 'Connection lost' };
 
 // SplatVisor: the session's state and profile, as the server reports them.
 const STATE_TEXT: Record<string, [string, '' | 'live' | 'wait' | 'bad', string]> = {
-    running: ['執行中', 'live', ''],
-    paused: ['已暫停', 'wait', '管理者暫停了這個工作階段：畫面停在最後一個結果，3D 狀態還在 GPU 上。'],
-    suspended: ['休眠中', 'wait', '這個工作階段在休眠：3D 狀態搬到 server 的主機記憶體，GPU 讓給別人。回到這個分頁就會恢復。'],
-    queued: ['排隊中', 'wait', 'GPU 目前滿了，輪到你時會自動開始。'],
+    running: ['Running', 'live', ''],
+    paused: ['Paused', 'wait', 'The operator paused this session: the view stays on the last result and the 3D state stays on the GPU.'],
+    suspended: ['Suspended', 'wait', 'This session is suspended: its 3D state is in the server\'s host memory and the GPU serves others. It resumes when you return to this tab.'],
+    queued: ['Queued', 'wait', 'The GPU is full right now; your session starts on its own when your turn comes.'],
 };
 let profile = params.get('profile') ?? 'M';
 let sessionState = '';
@@ -247,8 +255,10 @@ document.addEventListener('visibilitychange', () => {
 function connect(resume?: string) {
     if (ws && !resume) return;
     retryResume = undefined;
+    clearing = false;
+    if (!resume && viewer.classList.contains('ready')) clearViewer();
     const old = resume ? ws : null;
-    setConn(resume ? '搬移中' : '連線中', 'wait');
+    setConn(resume ? 'Migrating' : 'Connecting', 'wait');
     // weight=<n> is passed to the server (#28: with --policy wfq --allow-weight this user gets n shares of the GPU, G32)
     const weight = params.get('weight');
     const query = new URLSearchParams(resume ? { resume } : { profile });
@@ -257,10 +267,10 @@ function connect(resume?: string) {
     let admitted = false;
     ws = socket;
     socket.binaryType = 'arraybuffer';
-    $('connect').textContent = '中斷';
+    $('connect').textContent = 'Disconnect';
 
     socket.onmessage = async (e) => {
-        if (e.data instanceof ArrayBuffer) { toViewer(e.data); return; }
+        if (e.data instanceof ArrayBuffer) { if (!clearing) toViewer(e.data); return; }
         const m = JSON.parse(e.data);
         if (m.event === 'migrate') {   // SplatVisor live migration: follow the session to its new server
             server = String(m.url).replace(/\/$/, '');
@@ -272,18 +282,21 @@ function connect(resume?: string) {
             admitted = true;
             if (old) { old.onclose = null; old.close(1000); }
             rank = m.rank;
-            setConn(`已加入 · user ${rank}`, 'live');
+            setConn(`Joined · user ${rank}`, 'live');
             $('who').textContent = `user ${rank}`;
             $('swatch').style.background = rank < 4 ? `var(--series-${rank + 1})` : 'var(--ink-2)';
             showConfig(m.period, m.quality);
             $('s-rank').textContent = String(rank);
             showState(m.state ?? 'running', m.profile);
-            if (m.migrated) { $('state-note').textContent = `工作階段已搬到 ${server.replace(/^wss?:\/\//, '')}，3D 狀態一起搬過來了。`; $('state-note').hidden = false; }
+            if (m.migrated) { $('state-note').textContent = `Session moved to ${server.replace(/^wss?:\/\//, '')}, together with its 3D state.`; $('state-note').hidden = false; }
+        } else if (m.event === 'reset') {
+            clearing = false;
+            clearViewer();
         } else if (m.event === 'config') {
             showConfig(m.period, m.quality);
             showState(m.state, m.profile);
         } else if (m.event === 'refused') {
-            $('state-note').textContent = `換規格失敗：${m.error === 'the GPU is full' ? 'GPU 已滿' : m.error}`;
+            $('state-note').textContent = `Profile change failed: ${m.error}`;
             $('state-note').hidden = false;
         } else if (m.event === 'capture') {
             captureTime.set(m.keyframe, performance.now());
@@ -293,19 +306,19 @@ function connect(resume?: string) {
     };
     socket.onclose = (e) => {
         if (ws !== socket) return;   // an old socket after a migration
-        setConn(CLOSE_TEXT[e.code] ?? `已關閉（${e.code}）`, e.code === 1000 ? '' : 'bad');
+        setConn(CLOSE_TEXT[e.code] ?? `Closed (${e.code})`, e.code === 1000 ? '' : 'bad');
         ws = null; rank = -1; sessionState = '';
         $('s-state').textContent = '–';
         $('state-note').hidden = true;
         if (resume && !admitted) {   // the session moved to a server this browser cannot reach
             const port = server.match(/:(\d+)$/)?.[1] ?? '8766';
-            setConn('搬移後連不上新 server', 'bad');
-            $('state-note').textContent = `工作階段搬到了 ${server.replace(/^wss?:\/\//, '')}，但這台電腦連不到它。用 ssh 轉 port 時要多轉一個：-L ${port}:127.0.0.1:${port}，30 秒內按「連線」就能接回去。`;
+            setConn('Cannot reach the new server', 'bad');
+            $('state-note').textContent = `The session moved to ${server.replace(/^wss?:\/\//, '')}, but this computer cannot reach it. Forward one more port over ssh (-L ${port}:127.0.0.1:${port}) and press Connect within 30 s to rejoin.`;
             retryResume = resume;
             $('state-note').hidden = false;
             old?.close(1000);
         }
-        $('connect').textContent = '連線';
+        $('connect').textContent = 'Connect';
         // the server may not be up yet; a refusal (4001 full, 4002 bad weight) would only repeat
         if (MEASURE && phase !== 'done' && e.code !== 4001 && e.code !== 4002) setTimeout(connect, 2000);
     };
@@ -313,11 +326,16 @@ function connect(resume?: string) {
 
 function showConfig(period: number, quality: number | null) {
     $('s-period').textContent = `${period.toFixed(2)} s`;
-    $('s-quality').textContent = quality == null ? '未量測' : `${quality.toFixed(1)} dB`;
+    $('s-quality').textContent = quality == null ? 'not measured' : `${quality.toFixed(1)} dB`;
 }
 
-let retryResume: string | undefined;   // a migration this browser could not follow: 連線 tries it again (30 s)
+let retryResume: string | undefined;   // a migration this browser could not follow: Connect tries it again (30 s)
 $('connect').onclick = () => { if (ws) ws.close(1000); else { const r = retryResume; retryResume = undefined; connect(r); } };
+$('clear').onclick = () => {
+    if (ws?.readyState !== WebSocket.OPEN || rank < 0) { clearViewer(); return; }
+    clearing = true;
+    ws.send(JSON.stringify({ event: 'reset' }));
+};
 
 window.addEventListener('message', (e: MessageEvent) => {
     if (e.origin !== window.location.origin || e.source !== viewer.contentWindow) return;
@@ -325,8 +343,9 @@ window.addEventListener('message', (e: MessageEvent) => {
     if (m?.type === 'ssu-ready') {
         viewerReady = true;
         if (waiting) { const b = waiting; waiting = null; toViewer(b); }
-    } else if (m?.type === 'ssu-error') {   // the viewer could not start (no WebGPU, a limit the GPU lacks, ...)
-        viewer.parentElement!.dataset.msg = `這個瀏覽器畫不出 3D：${m.message}`;
+    } else if (m?.type === 'ssu-error') {   // the viewer could not start (no WebGPU, a GPU limit) or apply an update
+        console.error('viewer:', m.message);
+        viewer.parentElement!.dataset.msg = `The 3D view failed: ${m.message}`;   // seen only while nothing is drawn
     } else if (m?.type === 'ssu-shown') {
         viewer.classList.add('ready');
         if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ event: 'shown', keyframe: m.keyframe }));
@@ -344,8 +363,6 @@ window.addEventListener('message', (e: MessageEvent) => {
             if (phase === 'measuring') measuredE2e.push(ms);
             for (const k of captureTime.keys()) if (k <= m.keyframe) captureTime.delete(k);
         }
-    } else if (m?.type === 'ssu-error') {
-        console.error('viewer:', m.message);
     }
 });
 
@@ -359,7 +376,7 @@ const viewerStats = () => (viewer.contentWindow as any)?.__ssu as SsuStats | und
 
 function startWarmup() {
     phase = 'warmup';
-    card!.countdown('暖機', MEASURE!.warmup);
+    card!.countdown('Warming up', MEASURE!.warmup);
     timer = window.setTimeout(startMeasuring, MEASURE!.warmup * 1000);
 }
 
@@ -373,7 +390,7 @@ function startMeasuring() {
     measuredE2e.length = 0;
     windowStart = Date.now() / 1000;
     phase = 'measuring';
-    card!.countdown(`量測中（條件 ${MEASURE!.arm}，第 ${MEASURE!.run} 次）`, MEASURE!.seconds);
+    card!.countdown(`Measuring (arm ${MEASURE!.arm}, run ${MEASURE!.run})`, MEASURE!.seconds);
     timer = window.setTimeout(finish, MEASURE!.seconds * 1000);
 }
 
@@ -382,16 +399,16 @@ async function finish() {
     const end = Date.now() / 1000;
     const stats = viewerStats();
     ws?.close(1000);
-    card!.say('送出數字中…');
+    card!.say('Sending the numbers…');
     try {
         await report(MEASURE!, {
             page: 'user', arm: MEASURE!.arm, run: MEASURE!.run, start: windowStart, end, rank,
             source, sent, shown: shownCount, restarts, env: await environment(),
             views: stats ? [snapshotStats(stats)] : [], captureToShownMs: measuredE2e,
         });
-        card!.say('完成 ✓ 數字已送出，可以關掉這個分頁', 'var(--good)');
+        card!.say('Done ✓ The numbers are sent; you can close this tab', 'var(--good)');
     } catch (err) {
-        card!.say(`送出失敗：${(err as Error).message}`, 'var(--critical)');
+        card!.say(`Sending failed: ${(err as Error).message}`, 'var(--critical)');
     }
     viewer.src = 'about:blank';   // stop drawing, so a finished page does not load the GPU during the next run
 }

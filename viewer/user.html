@@ -1,79 +1,81 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SplatServe User</title>
   <link rel="stylesheet" href="/src/ssu/ui.css" />
   <style>
-    main { grid-template-columns: minmax(0, 1fr) 340px; }
-    .view::before { content: "連線後，第一個重建結果會出現在這裡"; }
+    main { grid-template-columns: minmax(0, 1fr) 360px; }
+    #connect { flex: 1 1 100%; }
+    .view::before { content: "Your first reconstruction appears here once you connect"; }
   </style>
 </head>
 <body>
   <header>
     <h1>SplatServe</h1>
-    <span class="sub">使用者 · 即時 3D 重建</span>
+    <span class="sub">Live 3D reconstruction</span>
     <span class="spacer"></span>
-    <span class="chip" id="conn"><span class="dot"></span><span id="conn-text">未連線</span></span>
+    <span class="chip" id="conn"><span class="dot"></span><span id="conn-text">Not connected</span></span>
     <span class="chip" id="server-chip">–</span>
   </header>
   <main>
     <section class="panel">
       <div class="panel-head">
         <span class="swatch" id="swatch" style="background: var(--ink-3)"></span>
-        <span class="name" id="who">重建結果</span>
+        <span class="name" id="who">Reconstruction</span>
         <span class="metrics">
           <span>keyframe <b id="m-kf">–</b></span>
-          <span>拍照到畫出 <b id="m-e2e">–</b> ms</span>
+          <span>capture to display <b id="m-e2e">–</b> ms</span>
           <span><b id="m-fps">–</b> fps</span>
         </span>
       </div>
-      <div class="view"><iframe id="viewer" title="重建結果"></iframe></div>
+      <div class="view"><iframe id="viewer" title="Reconstruction"></iframe></div>
     </section>
     <aside>
       <div class="panel">
-        <div class="panel-head"><span class="card-title">輸入</span></div>
+        <div class="panel-head"><span class="card-title">Input</span></div>
         <div class="card-body">
           <div class="media" id="media">
             <video id="video" autoplay muted playsinline></video>
             <canvas id="pattern" width="512" height="288" hidden></canvas>
           </div>
           <div class="controls">
-            <div class="seg" role="group" aria-label="輸入來源">
-              <button id="src-camera" class="on">相機</button>
-              <button id="src-file" title="沒有相機時，用這台電腦裡的一段影片當輸入">影片檔</button>
-              <button id="src-sample" title="KITTI-360 的真實街景影片（我們量測用的同一段），由 server 提供">範例影片</button>
+            <div class="seg" role="group" aria-label="Input source">
+              <button id="src-camera" class="on">Camera</button>
+              <button id="src-file" title="No camera? Use a video on this computer as the input">Video file</button>
+              <button id="src-sample" title="A real KITTI-360 street video (the clip our measurements use), served by the server">Sample video</button>
             </div>
             <input type="file" id="file-input" accept="video/*" hidden />
             <span class="spacer" style="flex:1"></span>
-            <button class="btn primary" id="connect">連線</button>
+            <button class="btn" id="clear" title="Delete the scene, here and on the server; the next frames start a new one">Clear</button>
+            <button class="btn primary" id="connect">Connect</button>
           </div>
-          <div class="note" id="input-note">server 要求時拍一張，從畫面中間裁成 512 × 288 的 JPEG 上傳。</div>
+          <div class="note" id="input-note">When the server asks, one frame is taken, center-cropped to 512 × 288 and uploaded as a JPEG.</div>
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><span class="card-title">狀態</span></div>
+        <div class="panel-head"><span class="card-title">Status</span></div>
         <div class="card-body">
           <div class="kv">
-            <span>使用者編號</span><span id="s-rank">–</span>
-            <span>工作階段</span><span id="s-state">–</span>
-            <span>每幾秒一張</span><span id="s-period">–</span>
-            <span>預期畫質</span><span id="s-quality">–</span>
-            <span>已上傳</span><span id="s-sent">0</span>
-            <span>已畫出</span><span id="s-shown">0</span>
-            <span>套用一包</span><span id="s-apply">–</span>
+            <span>User</span><span id="s-rank">–</span>
+            <span>Session</span><span id="s-state">–</span>
+            <span>Keyframe period</span><span id="s-period">–</span>
+            <span>Expected quality</span><span id="s-quality">–</span>
+            <span>Uploaded</span><span id="s-sent">0</span>
+            <span>Shown</span><span id="s-shown">0</span>
+            <span>Apply per result</span><span id="s-apply">–</span>
           </div>
           <div class="note" id="state-note" hidden></div>
-          <div class="section-head"><span class="t">規格</span><span class="c">S / M / L：每 2 / 1 / 0.5 秒一張</span></div>
-          <div class="seg" id="profile" role="group" aria-label="規格">
-            <button data-p="S" title="每 2 秒一張，畫質較低，GPU 用得少">S</button>
-            <button data-p="M" title="每秒一張（預設）">M</button>
-            <button data-p="L" title="每 0.5 秒一張，畫質較高，GPU 用兩倍">L</button>
+          <div class="section-head"><span class="t">Profile</span><span class="c">S / M / L: a keyframe every 2 / 1 / 0.5 s</span></div>
+          <div class="seg" id="profile" role="group" aria-label="Profile">
+            <button data-p="S" title="A keyframe every 2 s: lower quality, less GPU">S</button>
+            <button data-p="M" title="A keyframe every second (default)">M</button>
+            <button data-p="L" title="A keyframe every 0.5 s: higher quality, twice the GPU">L</button>
           </div>
-          <div class="section-head"><span class="t">拍照到畫出</span><span class="c">近 60 張 · 刻度 0–500 ms</span></div>
+          <div class="section-head"><span class="t">Capture to display</span><span class="c">last 60 · scale 0–500 ms</span></div>
           <div id="e2e-spark"></div>
-          <div class="note">在這台電腦上量：收到拍照要求到第一次畫出那個結果。</div>
+          <div class="note">Measured on this computer, from the capture request to the first time its result is drawn.</div>
         </div>
       </div>
     </aside>

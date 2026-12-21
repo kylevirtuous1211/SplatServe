@@ -14,6 +14,8 @@ this module puts the pieces those experiments kept behind one WebSocket port:
 Routes, on one port (default 127.0.0.1:8765), as issue #20 and its comments fix them:
   ws /user[?weight=w]    one browser per user: admitted / capture / config (JSON) and SSU1 (binary) down; JPEG
                          (binary, after a capture) and {"event": "shown", "keyframe": k} up. Rejected: close 4001.
+                         {"event": "reset"} up drops the user's scene; {"event": "reset", "keyframe": k} down
+                         acknowledges it, and every result after it starts from keyframe k.
                          w counts only with --policy wfq --allow-weight, clamped to [0.1, 100]; not a finite
                          number: close 4002.
   ws /control[?preview=1] dashboards: snapshot / admitted / rejected / config / left / update / shown / drop / error /
@@ -67,11 +69,13 @@ SplatVisor: each user's session is managed like a small virtual machine of the G
                   reservation is dropped. Loopback only, as the server itself.
 
 Models (--model): streamsplat (default, the configuration above), or a point-map model with per-user memory,
-streamvggt or cut3r (bench/recon_engines.py), each drawn as one Gaussian per 2x2 pixels of its current view. One
-process serves one model; the three run side by side on one GPU, each on its own port.
+streamvggt or cut3r (bench/recon_engines.py), each drawn as one Gaussian per 2x2 pixels of its current view, or s2tok,
+whose every update is the user's whole scene so far (a static SSU1 update, G43). One process serves one model; they run
+side by side on one GPU, each on its own port.
 
   python -O bench/live_server.py [--port 8765] [--host 127.0.0.1] [--static viewer/dist] [--log events.jsonl]
-(bench/live.sh starts it with the GPU, in the StreamSplat image or, with --model streamvggt|cut3r, the recon image.)
+(bench/live.sh starts it with the GPU, in the StreamSplat image, the recon image (streamvggt, cut3r) or the s2tok-live
+image (s2tok).)
 """
 import argparse, asyncio, concurrent.futures, http, io, json, math, mimetypes, os, secrets, shutil, sys, threading, time
 import urllib.parse
@@ -150,6 +154,7 @@ class User:
         self.last_message, self.state_bytes = None, 0  # the last SSU1 result (for snapshots); cached features' size
         self.decoding, self.next_release = 0, None  # JPEGs on the decoder threads; the next capture's time
         self.idle_suspended = False  # suspended by its own page going to the background, not by the operator
+        self.fresh_from = 0  # keyframes below it belong to a scene the user reset
 
 
 class Engine:
@@ -286,7 +291,7 @@ class Server:
                 else:  # round-robin: the first rank after the last one served (G21)
                     rank = min(ranks, key=lambda r: (r - self.last_served - 1) % self.args.max_users)
                 user, keyframe, release, frame = self.jobs.pop(rank)
-            if not user.active:
+            if not user.active or keyframe < user.fresh_from:
                 continue
             start = now()
             try:
@@ -416,8 +421,11 @@ class Server:
             self.cond.notify()
 
     def deliver(self, user, keyframe, release, end, service, message, reserved):
+        if keyframe < user.fresh_from:
+            return
         self.broadcast({"event": "update", "rank": user.rank, "keyframe": keyframe, "latency": end - release,
-                        "service": service, "batch": 1, "reserved": reserved}, binary=message)
+                        "service": service, "batch": 1, "reserved": reserved, "bytes": len(message),
+                        "state_bytes": user.state_bytes}, binary=message)
         if not user.active:
             return
         user.last_message = message
@@ -520,6 +528,8 @@ class Server:
                         self.shown(user, event["keyframe"])
                     elif event.get("event") in ("idle", "active"):
                         await self.user_idle(user, event["event"] == "idle")
+                    elif event.get("event") == "reset":
+                        await self.reset(user)
                     elif event.get("event") == "profile":  # a user resizing its own session
                         reply = await self.command({"cmd": "profile", "rank": rank, "profile": event.get("profile")})
                         if not reply["ok"]:
@@ -602,6 +612,16 @@ class Server:
             if not self.fits(user.period):
                 break
             await self.set_state(user, "running")
+
+    async def reset(self, user):
+        """Drops the user's scene: its queued and in-flight keyframes, its unsent result and its model state; the
+        next keyframe primes a new one."""
+        user.fresh_from, user.waiting, user.outbox, user.last_message = user.next_keyframe, None, None, None
+        with self.cond:
+            self.jobs.pop(user.rank, None)
+        await self.on_gpu(lambda: setattr(user, "previous", None))
+        await self.safe_send(user.socket, json.dumps({"event": "reset", "t": now(), "keyframe": user.fresh_from}))
+        self.broadcast({"event": "reset", "rank": user.rank, "keyframe": user.fresh_from})
 
     async def user_idle(self, user, idle):
         user.idle = idle
@@ -1075,10 +1095,12 @@ def main():
     parser.add_argument("--period", type=float, default=1.0, help="seconds between a user's keyframes")
     parser.add_argument("--quality", type=float, default=17.7,
                         help="streamsplat: dB shown to users (G24: novel frames at 1 Hz)")
-    parser.add_argument("--model", choices=["streamsplat", "streamvggt", "cut3r"], default="streamsplat")
+    parser.add_argument("--model", choices=["streamsplat", "streamvggt", "cut3r", "s2tok"], default="streamsplat")
+    parser.add_argument("--scene-tokens", type=int, default=4000,
+                        help="s2tok: the scene memory's cap in tokens, 32 Gaussians each (G43; 4000 is the release's)")
     parser.add_argument("--window", type=int, default=9,
                         help="streamvggt: frames kept in the KV caches besides frame 0 (G37's trimmed cache)")
-    parser.add_argument("--weights", help="streamvggt, cut3r: the weights (default under third_party/weights)")
+    parser.add_argument("--weights", help="streamvggt, cut3r, s2tok: the weights (default under third_party/weights)")
     parser.add_argument("--depth-model", choices=["vitl", "vitb", "vits"], default="vits", help="streamsplat only")
     parser.add_argument("--admission-margin", type=float, default=0.89, help="G16's share of the measured rate")
     parser.add_argument("--policy", choices=["rr", "wfq"], default="rr")

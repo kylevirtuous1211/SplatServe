@@ -6,7 +6,11 @@ writes every event to <out>/control.jsonl. Prints, per user, results received an
 reported, and checks the protocol (exit 1 on a violation).
 
   python probes/live_client.py --users 4 --duration 30 [--url ws://127.0.0.1:8765] [--out dir] [--stagger 0.5]
-                               [--video path] [--close-code 1001]
+                               [--video path ...] [--frames 48] [--offset 7] [--bounce] [--close-code 1001]
+
+User i streams the i-th --video (round robin), a clip or a directory of photos (centre-cropped to 16:9, in name order),
+starting --offset * i frames in. --frames 0 takes every frame; --bounce walks back from the last frame instead of
+wrapping to the first, so a static scene is walked along one path.
 """
 import argparse, asyncio, json, struct, time
 from pathlib import Path
@@ -15,14 +19,33 @@ from pathlib import Path
 def frames_of(video, count=48):
     import imageio.v2 as iio, io
     from PIL import Image
+    if Path(video).is_dir():
+        def crop(image):  # a phone's 16:9 frame from the middle of the photo
+            w, h = image.size
+            ch = min(h, round(w * 9 / 16))
+            cw = min(w, round(ch * 16 / 9))
+            return image.crop(((w - cw) // 2, (h - ch) // 2, (w - cw) // 2 + cw, (h - ch) // 2 + ch))
+        images = (crop(Image.open(f)) for f in sorted(Path(video).iterdir())
+                  if f.suffix.lower() in (".jpg", ".jpeg", ".png"))
+    else:
+        images = (Image.fromarray(array) for array in iio.get_reader(video))
     out = []
-    for index, array in enumerate(iio.get_reader(video)):
-        if index >= count:
+    for index, image in enumerate(images):
+        if count and index >= count:
             break
         buffer = io.BytesIO()
-        Image.fromarray(array).convert("RGB").resize((512, 288), Image.BILINEAR).save(buffer, "JPEG", quality=90)
+        image.convert("RGB").resize((512, 288), Image.BILINEAR).save(buffer, "JPEG", quality=90)
         out.append(buffer.getvalue())
     return out
+
+
+def frame_index(start, keyframe, n, bounce):
+    """The frame a user sends for a keyframe: wrapping to the first frame, or walking back from the last one."""
+    j = start + keyframe
+    if not bounce or n < 2:
+        return j % n
+    j %= 2 * n - 2
+    return j if j < n else 2 * n - 2 - j
 
 
 def ssu_header(data):
@@ -72,7 +95,8 @@ async def user(index, args, frames, results):
                             record["migrations"][-1]["admitted"] = time.time()
                     elif event["event"] == "capture":
                         record["captures"] += 1
-                        await socket.send(frames[(index * 7 + event["keyframe"]) % len(frames)])
+                        await socket.send(frames[frame_index(index * args.offset, event["keyframe"], len(frames),
+                                                             args.bounce)])
                     elif event["event"] == "migrate":
                         last = record["results"][-1] if record["results"] else None
                         record.setdefault("migrations", []).append(
@@ -109,11 +133,12 @@ async def control(args, events, stop):
 
 
 async def run(args):
-    frames = frames_of(args.video)
+    clips = {video: frames_of(video, args.frames) for video in dict.fromkeys(args.video)}
     results, events, stop = {}, [], asyncio.Event()
     watcher = asyncio.ensure_future(control(args, events, stop))
     await asyncio.sleep(0.5)
-    await asyncio.gather(*(user(index, args, frames, results) for index in range(args.users)))
+    await asyncio.gather(*(user(index, args, clips[args.video[index % len(args.video)]], results)
+                           for index in range(args.users)))
     await asyncio.sleep(1.0)
     stop.set()
     await watcher
@@ -126,7 +151,10 @@ def main():
     parser.add_argument("--users", type=int, default=4)
     parser.add_argument("--duration", type=float, default=30)
     parser.add_argument("--stagger", type=float, default=0.5, help="seconds between users' connects")
-    parser.add_argument("--video", default="third_party/data/kitti360/kitti360.mp4")
+    parser.add_argument("--video", nargs="+", default=["third_party/data/kitti360/kitti360.mp4"])
+    parser.add_argument("--frames", type=int, default=48, help="frames taken from each clip, 0 for all")
+    parser.add_argument("--offset", type=int, default=7, help="user i starts this many frames times i into its clip")
+    parser.add_argument("--bounce", action="store_true", help="walk back from the last frame instead of wrapping")
     parser.add_argument("--close-code", type=int, default=1001)
     parser.add_argument("--out")
     args = parser.parse_args()
