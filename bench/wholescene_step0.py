@@ -61,6 +61,7 @@ ARMS = {
     "P-1000-random-16k-s1": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 16000, "active": 1000,
                              "select": "random", "seed": 1},
     "P-1000-rr": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 1000, "select": "rr"},
+    "P-1000-stride": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 1000, "select": "stride"},
     "S-bf16-h3": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "hold": 3},
     "S-bf16-h3-gate": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "hold": 3, "gate": 1},
     "S-bf16-gate4": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "gate": 4},
@@ -403,7 +404,7 @@ def check_partial(scene, checks, weights):
                     and all(torch.equal(getattr(ref_out.gaussians, f), getattr(out.gaussians, f)) for f in FIELDS)):
                 fail(f"k >= M: step {n} differs from model.step")
         report["k_ge_M"] = {"steps_equal": len(frames), "tokens": ref.num_tokens}
-        for select in ("attn", "recent", "random", "rr"):
+        for select in ("attn", "recent", "random", "rr", "stride"):
             step, memory, checked = PartialStep(model, k, select, "bf16"), model.init_memory(), 0
             twin_memory, cache = model.init_memory(), None
             for n, frame in enumerate(frames, 1):

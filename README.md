@@ -149,6 +149,24 @@ bash bench/live.sh --model s2tok --static viewer/dist   # 127.0.0.1:8768, the s2
 - `probes/live_client.py --video <photo folder> --frames 0 --bounce` sends a folder of photos, as the capacity runners do; `probes/live_client_check.py` checks its frame choice on the CPU.
 - `probes/static_ssu_write.py` writes static updates from S2Tok scene snapshots, so the viewer can be tested without the server.
 
+### Four models, four kinds of per-user state
+
+The same live server and protocol (stump's photos, one keyframe per second, G34's SLO, two repeats per point) measured on every model, on one RTX 6000 Ada.
+P = floor(0.89 / (1.12 t)) is the cost model's prediction from one user's update time t (G54); it is a floor in every row and within 1 user only where it was calibrated.
+
+| model | per-user state | state's share of an update | t (ms) | P | capacity | gate, users holding still half the time |
+|---|---|---|---|---|---|---|
+| StreamSplat | 24.3 MiB feature cache, the last two windows only | not measured | 43.6-48.2 (G34) | 16-18 | 20 (G34, another day) | passes at 30 (G61) |
+| S2Tok, full update | memory growing to 4000 tokens, 26.7 MB | about 0.78 (G54: 32.1 us per token over 37.5 ms) | 157.0 (G59) | 5 | 5 (G48) | |
+| S2Tok, partial update | the same, a quarter updated per step | | 71.3 (G56) | 11 | at least 13 (G56, the grid's edge) | passes at 20 (G61) |
+| StreamVGGT, W = 9 | KV cache of frame 0 + 9, full at keyframe 10, 771 MB | 0.37 (G37's a + b (W + 2)) | 85.5 (G63) | 9 | 11 (G63) | passes at 22 = 2C (G63) |
+| CUT3R | fixed recurrent state, full at frame 0, 3.9 MB | 0.18 (G65) | 44.2 (G64) | 17 | 24 (G64) | fails at 48 = 2C (G64) |
+
+- `bash experiments/capacity/run_G63_streamvggt-capacity.sh metrics` and `run_G64_cut3r-capacity.sh metrics` re-derive the two new rows from `outputs/capacity/G63`, `G64`.
+- The gate on CUT3R fails because the overload starts while 48 users join, and once the queue drops keyframes every upload the server reaches is a new photo, so nothing is gated again (G64).
+- A partial update of CUT3R's state could add at most 3 users by G65's rule (`experiments/partial-update/run_G65_cut3r-time-split.sh`); it was not run.
+- Spreading S2Tok's active tokens evenly (the `stride` selector of `bench/s2tok_partial.py`, offline only) beats round robin by 1.33 dB but still trails random by 0.35 (G66, `experiments/partial-update/run_G66_s2tok-partial-stride.sh`).
+
 ### SplatVisor: each user's session managed like a virtual machine
 
 The live server keeps one session per user: the feature cache StreamSplat carries from one keyframe to the next (24.3 MiB on the GPU) plus a share of the GPU.

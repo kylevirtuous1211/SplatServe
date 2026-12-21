@@ -13,7 +13,10 @@ Selectors pick the next step's active set from the M + K tokens after a step; th
   recent  the k most recently admitted tokens (the memory is append-only, so the last k rows);
   random  k uniformly at random, from a seeded generator;
   rr      round robin (G60): a cursor walks the memory in order, so at a full memory every token is refreshed every
-          M / k steps.
+          M / k steps, and the active set is one contiguous run of tokens.
+  stride  (G66) every (n // r)-th of the n choosable tokens, r the slots left beside the just-admitted ones, from a
+          phase that advances one token a step, wrapping: rr's refresh period, with the active set spread over the
+          whole memory.
 With k >= M every row is active and the same gather path runs, so the result equals model.step bit for bit
 (check-partial in bench/wholescene_step0.py tests this).
 """
@@ -25,12 +28,21 @@ from torch.nn.attention import SDPBackend, sdpa_kernel
 FIELDS = ("means", "scales", "quats", "opacities", "sh")
 
 
+def stride_pick(rest, room, phase):
+    """`room` of the sorted indices `rest`, every (n // room)-th from position `phase` on, wrapping around the end."""
+    n = rest.numel()
+    if room <= 0 or n == 0:
+        return rest[:0]
+    s = max(1, n // room)
+    return rest[(phase % n + s * torch.arange(min(room, n), device=rest.device)) % n]
+
+
 class PartialStep:
     def __init__(self, model, k, select, precision="bf16", seed=0):
-        assert select in ("attn", "recent", "random", "rr"), select
+        assert select in ("attn", "recent", "random", "rr", "stride"), select
         self.model, self.k, self.select, self.precision, self.seed = model, k, select, precision, seed
         self.generator = torch.Generator(device="cuda").manual_seed(seed)
-        self.cursor = 0  # rr: the first token index the next step's window may start at
+        self.cursor = 0  # rr: the first token index the next step's window may start at; stride: the phase
         self.gaussians = None  # {field: [M * 32, ...]} of every token, in token order
         self.score = None  # [M] attention of the last frame over the tokens, +inf for the tokens it admitted
         self.active = None  # [k'] sorted indices of the next step's active tokens
@@ -76,6 +88,9 @@ class PartialStep:
             pick = torch.cat([rest[start:], rest[:start]])[:room]
             if pick.numel():
                 self.cursor = int(pick[-1]) + 1
+        elif self.select == "stride":
+            pick = stride_pick(rest, room, self.cursor)
+            self.cursor += 1
         else:
             pick = rest[torch.randperm(rest.numel(), generator=self.generator, device=rest.device)[:room]]
         return torch.cat([forced, pick]).sort().values
