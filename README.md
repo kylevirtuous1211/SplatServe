@@ -133,9 +133,41 @@ bash bench/live.sh --model s2tok --static viewer/dist   # 127.0.0.1:8768, the s2
 - On the RTX 6000 Ada the server serves 5 users with full scenes at one update per second, and 6 fail (G48, `experiments/capacity/run_G48_s2tok-capacity-full.sh`; G45b, `experiments/capacity/run_G45b_s2tok-capacity.sh`, measured the same 5 on a scene that fills late).
 - The admission charges every user the cost of an empty scene, so 10 users joining at once are all admitted and all miss the SLO (G46, `experiments/capacity/run_G46_s2tok-admission.sh`).
   Keep a demo at 5 phones.
+- `--service-floor 0.157` makes the admission charge every user a full scene's update: of 10 users joining at once it admits 5, all within the SLO, and refuses the rest at the door (G51, `experiments/capacity/run_G51_s2tok-reserve.sh`).
+- A smaller scene memory (`--scene-tokens 2000`) would make updates cheaper, but costs bonsai 1.31 dB of Final PSNR, so it is not a safe default and its capacity was not measured (G52, `experiments/capacity/run_G52_s2tok-token-cap.sh`).
+- Almost all of a full-scene update is the network itself: at 4000 tokens 164.6 of 167.2 ms is `model.step`, and every copy between the CPU and the GPU together is under 3 ms; with the memory capped at 1000 tokens an update takes 68.7 ms, and the frame's own pass, the intercept, 37.5 ms (G54, `experiments/partial-update/run_G54_s2tok-time-split.sh`, whose `profile` attributes each kernel to the part of the network that launched it).
+- The partial update (`bench/s2tok_partial.py`) sends only k scene tokens through the network each step and keeps the others' Gaussians: with k = 1000 picked at random, Final PSNR matches updating all 4000 at the median of the 7 scenes (+0.08 dB; worst -0.68), while picking them by the admission head's attention loses 0.30 dB and the newest 1000 lose 2.07 (G55, `experiments/partial-update/run_G55_s2tok-partial-quality.sh`).
+  It replicates on an H200 within 0.05 dB, and k = 2000 loses nothing (G57, `run_G57_s2tok-partial-h200.sh`); refreshing the tokens in round robin loses 2.1 dB to random (G60, `run_G60_s2tok-partial-rr.sh`).
+- With the partial update (`--active-tokens 1000 --select random`) one RTX 6000 Ada serves at least 13 S2Tok users with full scenes at one keyframe per second, against 5 with every token updated; 13 is the top of the grid that was run (G56, `experiments/partial-update/run_G56_s2tok-partial-capacity.sh`).
+- `--park` sends a user whose memory is full its last scene again without running the model: once a crowd has scanned, the GPU idles (G58, `experiments/capacity/run_G58_s2tok-park.sh`).
+- Where an update's time goes, part by part: `bench/s2tok_time_split.py profile` (G59, `experiments/partial-update/run_G59_s2tok-time-profile.sh`): attention is 21.5 of 157 ms.
+- `--novelty 39.58` skips the model for an upload whose thumbnail barely differs from the user's last frame that ran it, for any model: with users holding still half the time it serves 20 S2Tok users and 30 StreamSplat users where both fail without it, and gates nothing when nobody pauses (G61, `experiments/capacity/run_G61_novelty-gate.sh`, its nano4 half `g61_nano4.sh`).
+- `--delta` sends only the tokens that changed (`static-delta`, `docs/update-format.md`): with the partial update, egress at 10 users falls from 137.5 to 37.0 Mbit/s at the same capacity; the viewer does not read deltas yet (G62, `experiments/streaming/run_G62_delta-updates.sh`).
+- With one user over capacity, `--policy wfq --allow-weight` and that user joining with `/user?weight=0.25` keep the other five within the SLO while it loses a third of its keyframes; served in turn, all six fail (G53, `experiments/isolation/run_G53_s2tok-weights.sh`).
 - SplatVisor keeps each full scene through suspend and migration; hibernation takes about 4.2 s and wake 1.7 s for the 10.8 GiB process (G47, `experiments/visor/run_G47_s2tok-visor.sh`).
+- The scan game (opt-in: the Game toggle before Connect, or `user.html?game=1`): the meter is the scene memory's fill, `tokens / max_tokens` from each update's header, and a purple wave plays once, until Clear, when the memory is full or at least half full with under 2% added over the last 10 shown updates.
+  It reads "S2Tok finds nothing new in what you showed it", not "you scanned the whole room": standing still, the meter moved by at most 1.7 points; on a forward drive it stalled at 24% and never fired (G50, `experiments/coverage-game/run_G50_scan-game.sh`).
+  A camera-based version, crediting cells seen from two directions, was not built: the camera direction recovered from S2Tok's own Gaussians was 13 degrees off (median) on stump, and the extra decode cost 42-45 ms per update (G49, `experiments/coverage-game/run_G49_coverage-game.sh`).
 - `probes/live_client.py --video <photo folder> --frames 0 --bounce` sends a folder of photos, as the capacity runners do; `probes/live_client_check.py` checks its frame choice on the CPU.
 - `probes/static_ssu_write.py` writes static updates from S2Tok scene snapshots, so the viewer can be tested without the server.
+
+### Four models, four kinds of per-user state
+
+The same live server and protocol (stump's photos, one keyframe per second, G34's SLO, two repeats per point) measured on every model, on one RTX 6000 Ada.
+P = floor(0.89 / (1.12 t)) is the cost model's prediction from one user's update time t (G54); it is a floor in every row and within 1 user only where it was calibrated.
+
+| model | per-user state | state's share of an update | t (ms) | P | capacity | gate, users holding still half the time |
+|---|---|---|---|---|---|---|
+| StreamSplat | 24.3 MiB feature cache, the last two windows only | not measured | 43.6-48.2 (G34) | 16-18 | 20 (G34, another day) | passes at 30 (G61) |
+| S2Tok, full update | memory growing to 4000 tokens, 26.7 MB | about 0.78 (G54: 32.1 us per token over 37.5 ms) | 157.0 (G59) | 5 | 5 (G48) | |
+| S2Tok, partial update | the same, a quarter updated per step | | 71.3 (G56) | 11 | at least 13 (G56, the grid's edge) | passes at 20 (G61) |
+| StreamVGGT, W = 9 | KV cache of frame 0 + 9, full at keyframe 10, 771 MB | 0.37 (G37's a + b (W + 2)) | 85.5 (G63) | 9 | 11 (G63) | passes at 22 = 2C (G63) |
+| CUT3R | fixed recurrent state, full at frame 0, 3.9 MB | 0.18 (G65) | 44.2 (G64) | 17 | 24 (G64) | fails at 48 = 2C (G64) |
+
+- `bash experiments/capacity/run_G63_streamvggt-capacity.sh metrics` and `run_G64_cut3r-capacity.sh metrics` re-derive the two new rows from `outputs/capacity/G63`, `G64`.
+- The gate on CUT3R fails because the overload starts while 48 users join, and once the queue drops keyframes every upload the server reaches is a new photo, so nothing is gated again (G64).
+- A partial update of CUT3R's state could add at most 3 users by G65's rule (`experiments/partial-update/run_G65_cut3r-time-split.sh`); it was not run.
+- Spreading S2Tok's active tokens evenly (the `stride` selector of `bench/s2tok_partial.py`, offline only) beats round robin by 1.33 dB but still trails random by 0.35 (G66, `experiments/partial-update/run_G66_s2tok-partial-stride.sh`).
 
 ### SplatVisor: each user's session managed like a virtual machine
 
@@ -210,11 +242,12 @@ node ssu/fake-server.mjs --capacity 4 --sim-users 3     # ws://localhost:8765, t
 
 | Page | What it is |
 |---|---|
-| `http://localhost:5173/user.html` | One user (#20 `/user`): camera, a video file or the test scene, upload a JPEG on each `capture`, draw the results, send `shown` |
+| `http://localhost:5173/user.html` | One user (#20 `/user`): camera, a video file or the server's sample clip, upload a JPEG on each `capture`, draw the results, send `shown` |
 | `http://localhost:5173/monitor.html` | The monitor (#20 `/control?preview=1`): users, refusals, GPU memory, load, per-user end-to-end p50/p95, and up to four users' pictures |
 
 - The pages show each update in 3D: the Gaussians at their real depths, seen through a narrow camera that turns around the scene (drag to turn, right-drag or Shift-drag to move, wheel to zoom, double-click to go back to StreamSplat's front view; buttons for front, side and top). `ssu_view=flat` gives G28's thin slab at 512 x 288, which measurement mode (`measure=...`, G28 and G33) keeps as its default; `controls=fly` gives WebSplatter's own camera.
-- Without a camera, the user page offers a video file from the computer or a test scene (a street drawn in perspective, the camera drifting); a flat picture would be reconstructed as a flat card.
+- On a phone the page uses the back camera; hold the phone sideways, since each capture is a centred 16:9 crop. A phone needs an https address (browsers give the camera only to https or localhost pages), e.g. a tunnel to the server, and `user.html?server=wss://<that host>`.
+- Without a camera, the user page offers a video file from the computer or the sample clip (`source=sample`): the live server serves its `--video`, the real KITTI-360 clip the measurements use, at `/sample.mp4`. A file the browser cannot play is reported, and the page falls back to the sample clip. `source=pattern` keeps G28's and G33's flat test picture (gradient, moving disc, clock) unchanged, so their runners upload the same content as before.
 - The fake server answers every keyframe with one of G20's q8 recordings, read from `outputs/streaming/G20/record/q8/user<r>/<keyframe>.ssu` (G20's step 2 writes them; `--rec` points elsewhere). Its service time and GPU memory are made up at G16's scale.
 - `node ssu/check-fake-server.mjs` checks the protocol; `ssu/check-ssu.ts` checks the conversion (see its header).
 - Add `ssu_gpu=1` to a page's URL to evaluate the Gaussians on the GPU (G33: 0.5 ms of CPU per update instead of 8-9 ms), and `ssu_interp=replay` to replay the motion between the two keyframes of each update over one period. The CPU path (G28) stays the default.

@@ -96,10 +96,11 @@
             <div class="seg" role="group" aria-label="Input source">
               <button id="src-camera" class="on">Camera</button>
               <button id="src-file" title="No camera? Use a video on this computer as the input">Video file</button>
-              <button id="src-pattern" title="A procedurally drawn 3D street, for when there is no camera">Test scene</button>
+              <button id="src-sample" title="A real KITTI-360 street video (the clip our measurements use), served by the server">Sample video</button>
             </div>
             <input type="file" id="file-input" accept="video/*" hidden />
             <span class="spacer" style="flex:1"></span>
+            <button class="btn" id="game" aria-pressed="false" title="The scan game: a meter of how much new the model keeps finding, and a wave when it finds nothing new. Choose before connecting.">Game</button>
             <button class="btn" id="clear" title="Delete the scene, here and on the server; the next frames start a new one">Clear</button>
             <button class="btn primary" id="connect">Connect</button>
           </div>
@@ -117,6 +118,7 @@
             <span>Uploaded</span><span id="s-sent">0</span>
             <span>Shown</span><span id="s-shown">0</span>
             <span>Apply per result</span><span id="s-apply">–</span>
+            <span id="scan-k" hidden>Scan</span><span id="scan-v" hidden><meter id="scan-meter" min="0" max="1" value="0"></meter> <span id="scan-pct">0%</span></span>
           </div>
           <div class="note" id="state-note" hidden></div>
           <div class="section-head"><span class="t">Profile</span><span class="c">S / M / L: a keyframe every 2 / 1 / 0.5 s</span></div>
@@ -133,6 +135,7 @@
     </aside>
   </main>
   <div id="tip"></div>
+  <div id="wave" hidden><span>Domain Expansion</span></div>
   <script type="module" src="/src/ssu/user-client.ts"></script>
 </body>
 </html>
