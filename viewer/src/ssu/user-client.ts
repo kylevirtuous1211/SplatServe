@@ -12,13 +12,19 @@
 // weight=<n> for the live server's weighted sharing (#28, with --policy wfq --allow-weight),
 // profile=S|M|L for the session's SplatVisor profile (bench/live_server.py). Outside a measurement the page
 // tells the server when it is hidden or shown ({"event":"idle"/"active"}), so the server can suspend it.
+// servers=Name=wss://host,Name=wss://host:port puts one button per server (one model each) in the header; the
+// page first joins server= or else the first one, and pressing another ends this session and joins that server.
 import { sparkline, HISTORY } from './sparkline';
 import type { SsuStats } from './ssu-apply';
 import { measureConfig, environment, clearStats, snapshotStats, banner, report, guardVisibility, INTERRUPTED_TEXT, viewerQuery } from './measure';
 
 const params = new URLSearchParams(window.location.search);
-const SERVER = (params.get('server') ?? 'ws://localhost:8765').replace(/\/$/, '');
-let server = SERVER;   // changes when the session is migrated to another server
+const SERVERS = (params.get('servers') ?? '').split(',').map((entry) => {
+    const cut = entry.indexOf('=');
+    return { name: entry.slice(0, cut).trim(), url: entry.slice(cut + 1).trim().replace(/\/$/, '') };
+}).filter((s) => s.name && /^wss?:\/\/./.test(s.url));
+const SERVER = (params.get('server') ?? SERVERS[0]?.url ?? 'ws://localhost:8765').replace(/\/$/, '');
+let server = SERVER;   // changes when the session is migrated to another server or the user picks another model
 const W = 512, H = 288, JPEG_QUALITY = 0.85;
 const $ = (id: string) => document.getElementById(id)!;
 
@@ -329,6 +335,7 @@ function connect(resume?: string) {
         if (m.event === 'migrate') {   // SplatVisor live migration: follow the session to its new server
             server = String(m.url).replace(/\/$/, '');
             $('server-chip').textContent = server.replace(/^wss?:\/\//, '');
+            showModel();
             connect(m.token);
             return;
         }
@@ -373,6 +380,7 @@ function connect(resume?: string) {
             old?.close(1000);
         }
         $('connect').textContent = 'Connect';
+        if (switching) { switching = false; connect(); return; }
         // the server may not be up yet; a refusal (4001 full, 4002 bad weight) would only repeat
         if (MEASURE && phase !== 'done' && e.code !== 4001 && e.code !== 4002) setTimeout(connect, 2000);
     };
@@ -382,6 +390,33 @@ function showConfig(period: number, quality: number | null) {
     $('s-period').textContent = `${period.toFixed(2)} s`;
     $('s-quality').textContent = quality == null ? 'not measured' : `${quality.toFixed(1)} dB`;
 }
+
+// The model buttons (servers=): choosing another server while connected ends this session, and onclose joins it.
+let switching = false;
+const modelButtons = SERVERS.map((s) => {
+    const b = document.createElement('button');
+    b.textContent = s.name;
+    b.title = `Reconstruct with ${s.name} on ${s.url.replace(/^wss?:\/\//, '')}`;
+    b.onclick = () => chooseServer(s.url);
+    $('model').appendChild(b);
+    return b;
+});
+$('model').hidden = SERVERS.length < 2;
+
+function showModel() {
+    SERVERS.forEach((s, i) => modelButtons[i].classList.toggle('on', s.url === server));
+}
+
+function chooseServer(url: string) {
+    if (url === server) return;
+    server = url;
+    $('server-chip').textContent = server.replace(/^wss?:\/\//, '');
+    showModel();
+    clearing = true;   // the old model's scene has another layout (SH degree): drop its results still arriving
+    clearViewer();
+    if (ws) { switching = true; ws.close(1000); }
+}
+showModel();
 
 let retryResume: string | undefined;   // a migration this browser could not follow: Connect tries it again (30 s)
 $('connect').onclick = () => { if (ws) ws.close(1000); else { const r = retryResume; retryResume = undefined; connect(r); } };

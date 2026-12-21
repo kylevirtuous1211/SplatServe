@@ -9,6 +9,11 @@
     main { grid-template-columns: minmax(0, 1fr) 360px; }
     #connect { flex: 1 1 100%; }
     .view::before { content: "Your first reconstruction appears here once you connect"; }
+    #model[hidden] { display: none; }
+    @media (max-width: 760px) {
+      body > header { flex-wrap: wrap; height: auto; padding: 12px 16px; row-gap: 10px; }
+      #model:not([hidden]) ~ #server-chip { display: none; }
+    }
   </style>
 </head>
 <body>
@@ -16,6 +21,7 @@
     <h1>SplatServe</h1>
     <span class="sub">Live 3D reconstruction</span>
     <span class="spacer"></span>
+    <div class="seg" id="model" role="group" aria-label="Model" hidden></div>
     <span class="chip" id="conn"><span class="dot"></span><span id="conn-text">Not connected</span></span>
     <span class="chip" id="server-chip">–</span>
   </header>
