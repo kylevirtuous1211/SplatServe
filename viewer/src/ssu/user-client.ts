@@ -8,13 +8,17 @@
 //      send {"event":"shown","keyframe":k} so the server can measure end-to-end latency.
 //
 // URL parameters: server=ws://localhost:8765 (the fake server, ssu/fake-server.mjs, or the real one),
-// source=camera|pattern, connect=1 to connect on load, measure=<s> for G28's measurement (measure.ts),
+// source=camera|sample|pattern (sample: the server's real KITTI-360 clip; pattern: G28's and G33's flat test picture),
+// connect=1 to connect on load, measure=<s> for G28's measurement (measure.ts),
 // weight=<n> for the live server's weighted sharing (#28, with --policy wfq --allow-weight),
-// profile=S|M|L for the session's SplatVisor profile (bench/live_server.py). Outside a measurement the page
+// profile=S|M|L for the session's SplatVisor profile (bench/live_server.py), game=1 to play the scan game (G50,
+// scan-game.ts; also the Game toggle before connecting). Outside a measurement the page
 // tells the server when it is hidden or shown ({"event":"idle"/"active"}), so the server can suspend it.
 // servers=Name=wss://host,Name=wss://host:port puts one button per server (one model each) in the header; the
 // page first joins server= or else the first one, and pressing another ends this session and joins that server.
 import { sparkline, HISTORY } from './sparkline';
+import { parseHeader } from './ssu';
+import { ScanGame } from './scan-game';
 import type { SsuStats } from './ssu-apply';
 import { measureConfig, environment, clearStats, snapshotStats, banner, report, guardVisibility, INTERRUPTED_TEXT, viewerQuery } from './measure';
 
@@ -44,29 +48,39 @@ const video = $('video') as HTMLVideoElement;
 const pattern = $('pattern') as HTMLCanvasElement;
 const grab = document.createElement('canvas');
 grab.width = W; grab.height = H;
-type Source = 'camera' | 'file' | 'pattern';
-let source: Source = params.get('source') === 'pattern' ? 'pattern' : 'camera';
+type Source = 'camera' | 'file' | 'sample' | 'pattern';
+const DRAWN = (s: Source) => s === 'pattern';  // drawn on the canvas, not from the video element
+const asked = params.get('source');
+let source: Source = asked === 'pattern' || asked === 'sample' ? asked : 'camera';
+let sourceSeq = 0;  // the latest setSource call; an earlier one still awaiting the camera gives way
 let stream: MediaStream | null = null;
 let fileUrl: string | null = null;
 const INPUT_NOTE = $('input-note').textContent ?? '';
 const NOTES: Record<Source, string> = {
     camera: INPUT_NOTE,
     file: 'Video file: the frame playing when the server asks is cropped to 512 × 288 and uploaded; the video loops.',
-    pattern: 'Test scene: a procedurally drawn 3D street (floor, buildings on both sides, boxes at several depths) seen by a slowly moving camera, to check that the reconstruction is 3D.',
+    sample: 'Sample video: a real KITTI-360 street (a car camera driving forward, the clip G34-G40 measure with), served by the server and looped.',
+    pattern: 'Test pattern: a flat gradient, a moving disc and a clock (the picture G28 and G33 measure with).',
 };
 
 async function startCamera(): Promise<boolean> {
     if (stream) return true;
     try {
-        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+        // a phone films the scene with its back camera; a laptop has none and keeps its own
+        stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: { ideal: 'environment' }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
         video.srcObject = stream;
         await video.play();
         return true;
     } catch (err) {
-        $('input-note').textContent = `Could not open the camera (${(err as Error).name}); using the test scene instead.`;
-        $('input-note').classList.add('warn');
+        warn(`Could not open the camera (${(err as Error).name}); using the sample video instead.`);
         return false;
     }
+}
+
+function warn(text: string) {
+    $('input-note').textContent = text;
+    $('input-note').classList.add('warn');
 }
 
 function stopCamera() {
@@ -75,163 +89,98 @@ function stopCamera() {
     video.srcObject = null;
 }
 
-// A video file from this computer, played in a loop (for machines without a camera).
-function startFile(file: File) {
+// A video played in a loop: a file from this computer, or the server's sample clip (GET /sample.mp4, the real
+// KITTI-360 clip the server warms up on).
+const SAMPLE_URL = './sample.mp4';
+function startVideo(url: string) {
     stopCamera();
-    if (fileUrl) URL.revokeObjectURL(fileUrl);
-    fileUrl = URL.createObjectURL(file);
+    stopVideo();
+    fileUrl = url;
     video.srcObject = null;
-    video.src = fileUrl;
+    video.src = url;
     video.loop = true;
-    void video.play();
+    video.play().catch(() => videoFailed());
 }
+const startFile = (file: File) => startVideo(URL.createObjectURL(file));
 
-function stopFile() {
+// A video the browser cannot play: say so and upload the flat test picture instead of a silent fallback.
+function videoFailed() {
+    if (source === 'file') {
+        void setSource('sample').then(() => warn('The browser cannot play this video file (format or codec); using the sample video instead. Try an MP4 or WebM file.'));
+    } else if (source === 'sample') {
+        void setSource('pattern').then(() => warn('This server has no sample video (/sample.mp4); using the flat test pattern instead.'));
+    }
+}
+video.addEventListener('error', () => { if (fileUrl) videoFailed(); });
+
+function stopVideo() {
     if (!fileUrl) return;
     video.pause();
     video.removeAttribute('src');
     video.load();
-    URL.revokeObjectURL(fileUrl);
+    if (fileUrl.startsWith('blob:')) URL.revokeObjectURL(fileUrl);
     fileUrl = null;
 }
 
 async function setSource(s: Source) {
+    const seq = ++sourceSeq;
     let failed = false;
-    if (s !== 'file') stopFile();
-    if (s === 'camera' && !(await startCamera())) { s = 'pattern'; failed = true; }
-    if (s === 'pattern') stopCamera();
+    if (s !== 'file' && s !== 'sample') stopVideo();
+    if (s === 'camera' && !(await startCamera())) { s = 'sample'; failed = true; }
+    if (s === 'sample' && fileUrl !== SAMPLE_URL) startVideo(SAMPLE_URL);
+    if (seq !== sourceSeq) {  // another source was chosen while the camera prompt was open
+        if (source !== 'camera') {
+            stopCamera();  // the camera had taken the video element over; give it back to the file
+            if (source === 'file' || source === 'sample') video.play().catch(() => videoFailed());
+        }
+        return;
+    }
+    if (DRAWN(s)) stopCamera();
     source = s;
-    video.hidden = s === 'pattern';
-    pattern.hidden = s !== 'pattern';
-    for (const k of ['camera', 'file', 'pattern'] as const) $(`src-${k}`).classList.toggle('on', s === k);
+    video.hidden = DRAWN(s);
+    pattern.hidden = !DRAWN(s);
+    for (const k of ['camera', 'file', 'sample'] as const) $(`src-${k}`).classList.toggle('on', s === k);
     if (!failed) {
         $('input-note').textContent = NOTES[s];
         $('input-note').classList.remove('warn');
     }
 }
 $('src-camera').onclick = () => setSource('camera');
-$('src-pattern').onclick = () => setSource('pattern');
+$('src-sample').onclick = () => setSource('sample');
 $('src-file').onclick = () => ($('file-input') as HTMLInputElement).click();
 $('file-input').onchange = () => {
-    const file = ($('file-input') as HTMLInputElement).files?.[0];
+    const input = $('file-input') as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = '';  // choosing the same file again fires change again
     if (!file) return;
+    sourceSeq++;  // a camera prompt still open gives way to the file
     startFile(file);
     void setSource('file');
 };
 
-// A test scene for machines without a camera: a street drawn in perspective (a checkered road,
-// buildings on both sides, crates at several distances) seen from a camera that drifts slowly, so
-// that consecutive keyframes differ and the depth model has the usual cues (perspective, occlusion,
-// shading, haze). A flat picture would be reconstructed as a flat card.
-type Box = { x: number; z: number; w: number; h: number; d: number; color: [number, number, number] };
-const SCENE: Box[] = [];
-for (let i = 0; i < 9; i++) {
-    const z = 4 + i * 6.5;
-    SCENE.push({ x: -6.5, z, w: 3, h: 3 + ((i * 7) % 5) * 1.6, d: 5, color: [176, 132 + (i % 3) * 18, 104] });
-    SCENE.push({ x: 6.5, z: z + 2.5, w: 3, h: 4 + ((i * 5) % 4) * 1.8, d: 5, color: [118, 140, 168 - (i % 3) * 16] });
-}
-SCENE.push({ x: -1.6, z: 7, w: 1.2, h: 1.2, d: 1.2, color: [210, 160, 60] });
-SCENE.push({ x: 1.8, z: 12, w: 1.6, h: 2.2, d: 1.6, color: [70, 150, 110] });
-SCENE.push({ x: -0.4, z: 19, w: 2.4, h: 1.4, d: 1.4, color: [190, 70, 70] });
-SCENE.push({ x: 2.6, z: 27, w: 1.4, h: 3.2, d: 1.4, color: [120, 100, 180] });
-SCENE.push({ x: -2.4, z: 34, w: 2, h: 2, d: 2, color: [230, 200, 120] });
-
-const SKY: [number, number, number] = [200, 214, 228];
-const LIGHT = (() => { const l = [0.45, 0.8, -0.4]; const n = Math.hypot(...l); return l.map((v) => v / n); })();
-
+// G28's and G33's test picture, unchanged (source=pattern): colour bands, a sweeping disc and a clock.
 function drawPattern(now: number) {
     const g = pattern.getContext('2d')!;
-    const t = now / 1000;
-    // Camera: eye height 1.6 m, drifting forward and back, side to side, turning a little.
-    const cx = 0.9 * Math.sin(t * 0.37), cy = 1.6, cz = 2 + 3 * (1 - Math.cos(t * 0.25));
-    const yaw = 0.12 * Math.sin(t * 0.21), cyaw = Math.cos(yaw), syaw = Math.sin(yaw);
-    const f = 300, near = 0.2, horizon = H * 0.42;
-    const toCam = (x: number, y: number, z: number) => {
-        const dx = x - cx, dz = z - cz;
-        return [cyaw * dx - syaw * dz, y - cy, syaw * dx + cyaw * dz];
-    };
-    // Clip a convex polygon (camera space) at the near plane, then project.
-    const project = (poly: number[][]): number[][] | null => {
-        const out: number[][] = [];
-        for (let i = 0; i < poly.length; i++) {
-            const a = poly[i], b = poly[(i + 1) % poly.length];
-            if (a[2] >= near) out.push(a);
-            if ((a[2] >= near) !== (b[2] >= near)) {
-                const k = (near - a[2]) / (b[2] - a[2]);
-                out.push([a[0] + k * (b[0] - a[0]), a[1] + k * (b[1] - a[1]), near]);
-            }
-        }
-        if (out.length < 3) return null;
-        return out.map((p) => [W / 2 + f * p[0] / p[2], horizon - f * p[1] / p[2], p[2]]);
-    };
-    const fog = (c: number[], z: number) => { const k = 1 - Math.exp(-z / 45); return c.map((v, i) => Math.round(v * (1 - k) + SKY[i] * k)); };
-    const fill = (pts: number[][], c: number[]) => {
-        g.fillStyle = `rgb(${c[0]},${c[1]},${c[2]})`;
-        g.beginPath(); g.moveTo(pts[0][0], pts[0][1]);
-        for (const p of pts.slice(1)) g.lineTo(p[0], p[1]);
-        g.closePath(); g.fill();
-    };
-
-    const sky = g.createLinearGradient(0, 0, 0, horizon);
-    sky.addColorStop(0, '#7fa6cf'); sky.addColorStop(1, `rgb(${SKY.join(',')})`);
-    g.fillStyle = sky; g.fillRect(0, 0, W, H);
-
-    // Road: 1 m checker tiles, far to near.
-    for (let z = 60; z > -2; z -= 1) {
-        for (let x = -5; x < 5; x += 1) {
-            const quad = [toCam(x, 0, z), toCam(x + 1, 0, z), toCam(x + 1, 0, z + 1), toCam(x, 0, z + 1)];
-            const pts = project(quad);
-            if (!pts) continue;
-            const base = (Math.floor(x) + z) % 2 === 0 ? [92, 92, 96] : [150, 150, 154];
-            fill(pts, fog(base, (quad[0][2] + quad[2][2]) / 2));
-        }
-    }
-
-    // Boxes: visible faces, far to near (painter's order).
-    const faces: { pts: number[][]; c: number[]; depth: number; windows: number[][][] }[] = [];
-    for (const b of SCENE) {
-        const x0 = b.x - b.w / 2, x1 = b.x + b.w / 2, z0 = b.z, z1 = b.z + b.d, h = b.h;
-        const sides: [number[][], number[]][] = [
-            [[[x0, 0, z0], [x1, 0, z0], [x1, h, z0], [x0, h, z0]], [0, 0, -1]],
-            [[[x1, 0, z0], [x1, 0, z1], [x1, h, z1], [x1, h, z0]], [1, 0, 0]],
-            [[[x0, 0, z1], [x0, 0, z0], [x0, h, z0], [x0, h, z1]], [-1, 0, 0]],
-            [[[x0, h, z0], [x1, h, z0], [x1, h, z1], [x0, h, z1]], [0, 1, 0]],
-        ];
-        for (const [world, n] of sides) {
-            const mid = world.reduce((a, p) => [a[0] + p[0] / 4, a[1] + p[1] / 4, a[2] + p[2] / 4], [0, 0, 0]);
-            if (n[0] * (cx - mid[0]) + n[1] * (cy - mid[1]) + n[2] * (cz - mid[2]) <= 0) continue;   // facing away
-            const cam = world.map((p) => toCam(p[0], p[1], p[2]));
-            const pts = project(cam);
-            if (!pts) continue;
-            const lit = 0.45 + 0.55 * Math.max(0, n[0] * LIGHT[0] + n[1] * LIGHT[1] + n[2] * LIGHT[2]);
-            const depth = toCam(mid[0], mid[1], mid[2])[2];
-            // Windows on the buildings' sides that face the street.
-            const windows: number[][][] = [];
-            if (h > 2.5 && n[0] !== 0 && Math.sign(n[0]) === -Math.sign(b.x)) {
-                const wx = n[0] > 0 ? x1 + 0.01 : x0 - 0.01;
-                for (let wy = 0.8; wy + 0.8 < h; wy += 1.3) {
-                    for (let wz = z0 + 0.5; wz + 0.7 < z1; wz += 1.2) {
-                        const q = project([toCam(wx, wy, wz), toCam(wx, wy, wz + 0.7), toCam(wx, wy + 0.8, wz + 0.7), toCam(wx, wy + 0.8, wz)]);
-                        if (q) windows.push(q);
-                    }
-                }
-            }
-            faces.push({ pts, c: fog(b.color.map((v) => v * lit), depth), depth, windows });
-        }
-    }
-    faces.sort((a, b) => b.depth - a.depth);
-    for (const face of faces) {
-        fill(face.pts, face.c);
-        for (const w of face.windows) fill(w, fog([48, 58, 72], face.depth));
-    }
-    requestAnimationFrame(drawPattern);
+    const grad = g.createLinearGradient(0, 0, W, H);
+    grad.addColorStop(0, '#2b4a6b'); grad.addColorStop(1, '#6b4a2b');
+    g.fillStyle = grad; g.fillRect(0, 0, W, H);
+    const x = W / 2 + Math.sin(now / 1000) * W * 0.35;
+    g.fillStyle = '#d9c27a'; g.beginPath(); g.arc(x, H / 2, 40, 0, Math.PI * 2); g.fill();
+    g.fillStyle = '#e8ecf0'; g.font = '600 22px system-ui, sans-serif';
+    g.fillText(new Date().toLocaleTimeString('zh-TW', { hour12: false }), 16, 34);
 }
-requestAnimationFrame(drawPattern);
+
+// Only the canvas being uploaded is drawn; a camera or a video file draws nothing here.
+function drawInput(now: number) {
+    if (source === 'pattern') drawPattern(now);
+    requestAnimationFrame(drawInput);
+}
+requestAnimationFrame(drawInput);
 
 // One frame, middle cropped to 16:9 and scaled to 512 x 288, as a JPEG.
 function captureJpeg(): Promise<Blob> {
     const g = grab.getContext('2d')!;
-    if (source !== 'pattern' && video.videoWidth > 0) {
+    if (!DRAWN(source) && video.videoWidth > 0) {
         const vw = video.videoWidth, vh = video.videoHeight, want = W / H;
         let sw = vw, sh = vh;
         if (vw / vh > want) sw = vh * want; else sh = vw / want;
@@ -257,11 +206,55 @@ function toViewer(buffer: ArrayBuffer) {
 }
 
 function clearViewer() {
+    resetScan();
     viewerReady = false;
     waiting = null;
     viewer.classList.remove('ready');
     viewer.contentWindow!.location.reload();
 }
+
+// ------------------------------------------------------------------------------------------------
+// The scan game (G50): chosen before connecting; the meter and the wave follow the updates the viewer shows
+// ------------------------------------------------------------------------------------------------
+let playing = params.get('game') === '1';
+const scan = new ScanGame();
+const scanTokens = new Map<number, [number, number]>();   // keyframe -> [tokens, max_tokens] of a received update
+
+function showGame() {
+    $('game').setAttribute('aria-pressed', String(playing));
+    $('scan-k').hidden = $('scan-v').hidden = !playing;
+}
+
+function resetScan() {
+    scan.reset();
+    scanTokens.clear();
+    ($('scan-meter') as HTMLMeterElement).value = 0;
+    $('scan-pct').textContent = '0%';
+}
+
+function noteScan(buffer: ArrayBuffer) {
+    const h = parseHeader(buffer);
+    if (typeof h.tokens === 'number' && typeof h.max_tokens === 'number' && typeof h.keyframe === 'number')
+        scanTokens.set(h.keyframe, [h.tokens, h.max_tokens]);
+}
+
+function scanShown(keyframe: number) {
+    const t = scanTokens.get(keyframe);
+    if (!t) return;
+    for (const k of scanTokens.keys()) if (k <= keyframe) scanTokens.delete(k);
+    const [tokens, max] = t;
+    const fire = scan.shown(tokens, max);
+    ($('scan-meter') as HTMLMeterElement).value = tokens / max;
+    $('scan-pct').textContent = `${Math.round((100 * tokens) / max)}%${scan.fired ? ' · nothing new' : ''}`;
+    if (!fire) return;
+    const wave = $('wave');
+    wave.hidden = false;
+    wave.addEventListener('animationend', () => { wave.hidden = true; }, { once: true });
+    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ event: 'wave', keyframe }));
+}
+
+$('game').onclick = () => { if (!ws) { playing = !playing; showGame(); } };
+showGame();
 
 // ------------------------------------------------------------------------------------------------
 // Connection to the server
@@ -328,9 +321,15 @@ function connect(resume?: string) {
     ws = socket;
     socket.binaryType = 'arraybuffer';
     $('connect').textContent = 'Disconnect';
+    ($('game') as HTMLButtonElement).disabled = true;
 
     socket.onmessage = async (e) => {
-        if (e.data instanceof ArrayBuffer) { if (!clearing) toViewer(e.data); return; }
+        if (e.data instanceof ArrayBuffer) {
+            if (clearing) return;
+            if (playing) noteScan(e.data);
+            toViewer(e.data);
+            return;
+        }
         const m = JSON.parse(e.data);
         if (m.event === 'migrate') {   // SplatVisor live migration: follow the session to its new server
             server = String(m.url).replace(/\/$/, '');
@@ -380,6 +379,7 @@ function connect(resume?: string) {
             old?.close(1000);
         }
         $('connect').textContent = 'Connect';
+        ($('game') as HTMLButtonElement).disabled = false;
         if (switching) { switching = false; connect(); return; }
         // the server may not be up yet; a refusal (4001 full, 4002 bad weight) would only repeat
         if (MEASURE && phase !== 'done' && e.code !== 4001 && e.code !== 4002) setTimeout(connect, 2000);
@@ -432,10 +432,14 @@ window.addEventListener('message', (e: MessageEvent) => {
     if (m?.type === 'ssu-ready') {
         viewerReady = true;
         if (waiting) { const b = waiting; waiting = null; toViewer(b); }
+    } else if (m?.type === 'ssu-error') {   // the viewer could not start (no WebGPU, a GPU limit) or apply an update
+        console.error('viewer:', m.message);
+        viewer.parentElement!.dataset.msg = `The 3D view failed: ${m.message}`;   // seen only while nothing is drawn
     } else if (m?.type === 'ssu-shown') {
         viewer.classList.add('ready');
         if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ event: 'shown', keyframe: m.keyframe }));
         $('s-shown').textContent = String(++shownCount);
+        if (playing) scanShown(m.keyframe);
         if (MEASURE && phase === 'idle') startWarmup();
         $('m-kf').textContent = String(m.keyframe);
         $('s-apply').textContent = `${m.applyMs.toFixed(1)} ms`;
@@ -449,8 +453,6 @@ window.addEventListener('message', (e: MessageEvent) => {
             if (phase === 'measuring') measuredE2e.push(ms);
             for (const k of captureTime.keys()) if (k <= m.keyframe) captureTime.delete(k);
         }
-    } else if (m?.type === 'ssu-error') {
-        console.error('viewer:', m.message);
     }
 });
 

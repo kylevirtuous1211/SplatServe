@@ -160,6 +160,13 @@ def static_scene(gaussians, capacity):
     return {"_kind": "static", "_header": header, **{name: value[None] for name, value in fields.items()}}
 
 
+def scene_rows(gaussians):
+    """G62's --delta: static_scene's fields of every Gaussian, unfiltered, in token order (32 per token)."""
+    return {"xyz": gaussians.means.float() * SCENE_SCALE, "rot": gaussians.quats.float(),
+            "scale": (gaussians.scales.float() * SCENE_SCALE).log(), "opacity": gaussians.opacities.float()[:, None],
+            "sh": gaussians.sh.float()}
+
+
 class S2TokEngine:
     SIZE = (448, 252)
 
@@ -171,6 +178,12 @@ class S2TokEngine:
         self.model.config.max_scene_tokens = args.scene_tokens
         self.capacity = self.model.config.gaussians_per_token * args.scene_tokens
         self.memory = type(self.model.init_memory())
+        self.active, self.select = getattr(args, "active_tokens", 0), getattr(args, "select", "attn")
+        self.seed, self.scenes = getattr(args, "seed", 0), 0  # the n-th scene started here draws from seed + n
+        self.delta = getattr(args, "delta", False)
+        if self.active:
+            from s2tok_partial import PartialStep
+            self.partial = PartialStep
 
     def decode(self, data):
         return decode_rgb(data, self.SIZE)
@@ -180,14 +193,32 @@ class S2TokEngine:
 
     def update(self, state, frame):
         """(the scene memory after this keyframe, the whole scene as a static update); state None is a first keyframe.
-        The memory travels as a dict of its fields, the form the server pauses, snapshots and migrates."""
+        The memory travels as a dict of its fields, the form the server pauses, snapshots and migrates; with
+        --active-tokens (G56) the partial update's cache travels in the same dict under "_" keys."""
         import dataclasses
         with torch.no_grad():
-            memory = self.model.init_memory() if state is None else self.memory(**state)
-            out, memory = self.model.step(frame.cuda().float().div_(255), memory, precision="bf16")
+            state = state or {}
+            cache = {key: value for key, value in state.items() if key.startswith("_")}
+            fields = {key: value for key, value in state.items() if not key.startswith("_")}
+            memory = self.memory(**fields) if fields else self.model.init_memory()
+            image = frame.cuda().float().div_(255)
+            if self.active:
+                if not cache:
+                    self.scenes += 1
+                step = self.partial(self.model, self.active, self.select, "bf16", self.seed + self.scenes - 1)
+                step.load(cache)
+                out, memory = step(image, memory)
+                cache = step.dump()
+            else:
+                out, memory = self.model.step(image, memory, precision="bf16")
             result = static_scene(out.gaussians, self.capacity)
+            result["_header"].update(tokens=memory.num_tokens, max_tokens=self.model.config.max_scene_tokens)
+            if self.active:
+                result["_header"]["active"] = step.last_active
+            if self.delta:
+                result["_rows"] = scene_rows(out.gaussians)
             torch.cuda.synchronize()
-        return {field.name: getattr(memory, field.name) for field in dataclasses.fields(memory)}, result
+        return {**{field.name: getattr(memory, field.name) for field in dataclasses.fields(memory)}, **cache}, result
 
 
 ENGINES = {"streamvggt": StreamVGGTEngine, "cut3r": Cut3rEngine, "s2tok": S2TokEngine}
