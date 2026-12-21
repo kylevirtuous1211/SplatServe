@@ -80,7 +80,8 @@ async def user(index, args, frames, results):
     """One headless browser. On {"event": "migrate"} (SplatVisor live migration) it reconnects to the new server with
     the token, as user.html does, and records the gap between the last result before and the first after."""
     import websockets
-    record = results[index] = {"admitted": None, "captures": 0, "results": [], "errors": [], "rejected": False}
+    record = results[index] = {"admitted": None, "captures": 0, "results": [], "errors": [], "rejected": False,
+                               "capture_t": {}, "connect": None}
     await asyncio.sleep(index * args.stagger)
     deadline = record["t_connect"] = time.time()
     deadline += args.duration
@@ -89,6 +90,7 @@ async def user(index, args, frames, results):
         target, url = url, None
         try:
             async with websockets.connect(target + "/user" + query, max_size=None, origin="http://localhost:5173") as socket:
+                record["connect"] = record["connect"] or time.time()  # G34: when the first connection opened
                 while time.time() < deadline:
                     try:
                         message = await asyncio.wait_for(socket.recv(), timeout=max(0.1, deadline - time.time()))
@@ -107,7 +109,8 @@ async def user(index, args, frames, results):
                                                     f"{header['base']}, the last result was {last}")
                         record["results"].append({"keyframe": header["keyframe"], "recv": time.time(),
                                                   "bytes": len(message), "server_end": header["server_end"],
-                                                  "release": header["release"], "server": target})
+                                                  "release": header["release"], "server": target,
+                                                  "capture": record["capture_t"].get(header["keyframe"])})
                         await socket.send(json.dumps({"event": "shown", "keyframe": header["keyframe"]}))
                         continue
                     event = json.loads(message)
@@ -120,6 +123,7 @@ async def user(index, args, frames, results):
                             record["migrations"][-1]["admitted"] = time.time()
                     elif event["event"] == "capture":
                         record["captures"] += 1
+                        record["capture_t"][event["keyframe"]] = time.time()
                         await socket.send(pick_frame(frames, index * args.offset, event["keyframe"], args.bounce))
                     elif event["event"] == "migrate":
                         last = record["results"][-1] if record["results"] else None

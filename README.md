@@ -92,7 +92,7 @@ python probes/live_client.py --users 4 --duration 30                      # head
 
 - `--static` serves the viewer's built pages on the same port; the build must include `user.html` and `monitor.html` as entries.
 - Checked on 2026-12-09 with `probes/live_client.py` against the RTX 6000 Ada: 4 users at 1 Hz got 29 results each, e2e p50 about 53 ms; of 30 users connecting within 6 s, 22 were admitted (worst p95 0.48 s) and 8 refused with 4001.
-- Not a measurement: the numbers above come from one run each; a registered experiment is still to come.
+- The numbers above come from one run each. G34 (`experiments/live/run_G34_live-capacity.sh`) measured it: 20 users at 1 Hz over loopback (worst p95 0.27-0.44 s at 20 users), 7 ms per update outside the GPU loop; its admission admits 22 of 30 and 1-4 of them miss the SLO, consistent with the update-time estimate being taken at low load.
 
 ### Choosing a model
 
