@@ -7,6 +7,7 @@ reported, and checks the protocol (exit 1 on a violation).
 
   python probes/live_client.py --users 4 --duration 30 [--url ws://127.0.0.1:8765] [--out dir] [--stagger 0.5]
                                [--video path ...] [--frames 48] [--offset 7] [--bounce] [--close-code 1001]
+                               [--last-weight w]
 
 User i streams the i-th --video (round robin), a clip or a directory of photos (centre-cropped to 16:9, in name order),
 starting --offset * i frames in. --frames 0 takes every frame; --bounce walks back from the last frame instead of
@@ -63,7 +64,7 @@ async def user(index, args, frames, results):
     await asyncio.sleep(index * args.stagger)
     deadline = record["t_connect"] = time.time()
     deadline += args.duration
-    url, query = args.url, ""
+    url, query = args.url, f"?weight={args.last_weight}" if args.last_weight and index == args.users - 1 else ""
     while url is not None and time.time() < deadline:
         target, url = url, None
         try:
@@ -156,6 +157,8 @@ def main():
     parser.add_argument("--offset", type=int, default=7, help="user i starts this many frames times i into its clip")
     parser.add_argument("--bounce", action="store_true", help="walk back from the last frame instead of wrapping")
     parser.add_argument("--close-code", type=int, default=1001)
+    parser.add_argument("--last-weight", type=float,
+                        help="the last user joins with /user?weight=w (counts under --policy wfq --allow-weight; G53)")
     parser.add_argument("--out")
     args = parser.parse_args()
     results, events = asyncio.run(run(args))
