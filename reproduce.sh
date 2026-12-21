@@ -1,24 +1,28 @@
 #!/usr/bin/env bash
 # Reproduce the progress report's StreamSplat numbers on one NVIDIA GPU (README.md, "Reproduce").
 #
-#   ./reproduce.sh setup        fetch StreamSplat @ 5d686e9, the weights, the KITTI-360 clip and DAVIS 2017; verify sha256
-#   ./reproduce.sh build        build the StreamSplat and TeX images
+#   ./reproduce.sh setup        fetch StreamSplat @ 5d686e9, StreamVGGT @ 05682bc, TTT3R @ edd6d8c, the weights, the
+#                               KITTI-360 clip and DAVIS 2017; verify sha256
+#   ./reproduce.sh build        build the StreamSplat, recon and TeX images, then convert CUT3R's checkpoint (G38's S2)
 #   ./reproduce.sh smoke        ~10 GPU minutes: does this machine give the published numbers? (PASS/FAIL)
 #   ./reproduce.sh experiments  rerun the final experiments G8, G12, G15, G16 (~3 GPU hours, needs an idle GPU),
 #                               then redraw the figures from outputs/; `git diff` shows whether they moved
 #   ./reproduce.sh report       rebuild the PDF from the committed sources and figures (byte-identical, no GPU)
 #   ./reproduce.sh all          all of the above, in order
 #
-# Environment: STREAMSPLAT_IMAGE, TEXLIVE_IMAGE (image tags), DOCKER_BUILD_ARGS (extra docker build flags).
+# Environment: STREAMSPLAT_IMAGE, RECON_IMAGE, TEXLIVE_IMAGE (image tags), DOCKER_BUILD_ARGS (extra docker build flags).
 # The experiment runners use the default StreamSplat tag, so `experiments` needs STREAMSPLAT_IMAGE unset.
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT=$PWD
 export STREAMSPLAT_IMAGE=${STREAMSPLAT_IMAGE:-streamsplat:5d686e9}
+export RECON_IMAGE=${RECON_IMAGE:-recon:05682bc-edd6d8c}
 TEXLIVE_IMAGE=${TEXLIVE_IMAGE:-texlive-report:medium-usenix}
 DOCKER_BUILD_ARGS=${DOCKER_BUILD_ARGS:-}
 STREAMSPLAT=$ROOT/third_party/StreamSplat
 STREAMSPLAT_COMMIT=5d686e9f5869207055802721eb736f977d1539ef
+TTT3R=$ROOT/third_party/TTT3R
+WEIGHTS=$ROOT/third_party/weights
 DATA=$ROOT/third_party/data
 TORCH_HUB=$HOME/.cache/torch/hub/checkpoints  # the runners mount ~/.cache/torch into the containers
 REPORT=$ROOT/docs/reports/progress_2026-11
@@ -38,6 +42,12 @@ kitti360.mp4|$DATA/kitti360|8c6b13929b2c2aae8b95921d8626f5be06f6afffe05ea4e47940
 DAVIS-2017-trainval-480p.zip|$DATA/davis|e3d0b5b77c3d031b000a19e0e25e3e2cac65d183755601bc2cf066df1a2aa492|https://data.vision.ee.ethz.ch/csergi/share/davis/DAVIS-2017-trainval-480p.zip
 "
 
+# The stateful models' weights (G37, G38): path under $WEIGHTS | sha256 | url
+RECON_WEIGHTS="
+streamvggt/model.safetensors|0ef9e440589da4f60445b463aec2174321ecc070cfe7939b14150e2bb0a5ed29|https://huggingface.co/lch01/StreamVGGT/resolve/f9ba55b1955bc4f34337c51142158a9aa2862c7f/model.safetensors
+cut3r/cut3r_512_dpt_4_64.pth|45f7e98a0a64dbeb54901ae2b878cd8cd125f20a4497316483f0bd6f109f8103|https://drive.usercontent.google.com/download?id=1Asz-ZB3FfpzZYwunhQvNPZEUA8XUNAYD&export=download&confirm=t
+"
+
 fetch() {  # fetch <name> <dir> <sha256> <url>: download unless a verified copy exists
   local name=$1 dir=$2 sha=$3 url=$4
   mkdir -p "$dir"
@@ -52,18 +62,31 @@ fetch() {  # fetch <name> <dir> <sha256> <url>: download unless a verified copy 
   echo "ok       $name"
 }
 
-setup() {
-  if [ ! -d "$STREAMSPLAT/.git" ]; then
-    git clone https://github.com/DSL-Lab/StreamSplat "$STREAMSPLAT"
-    git -C "$STREAMSPLAT" checkout -q "$STREAMSPLAT_COMMIT"
+pin() {  # pin <url> <dir> <commit>: clone at the commit unless a clone exists, then require it to be there
+  local url=$1 dir=$2 commit=$3
+  if [ ! -d "$dir/.git" ]; then
+    git clone "$url" "$dir"
+    git -C "$dir" checkout -q "$commit"
   fi
-  [ "$(git -C "$STREAMSPLAT" rev-parse HEAD)" = "$STREAMSPLAT_COMMIT" ] || { echo "$STREAMSPLAT is not at $STREAMSPLAT_COMMIT"; exit 1; }
+  [ "$(git -C "$dir" rev-parse HEAD)" = "$commit" ] || { echo "$dir is not at $commit"; exit 1; }
+}
+
+setup() {
+  pin https://github.com/DSL-Lab/StreamSplat "$STREAMSPLAT" "$STREAMSPLAT_COMMIT"
   git -C "$STREAMSPLAT" submodule update --init --recursive
   echo "ok       StreamSplat @ ${STREAMSPLAT_COMMIT:0:7}"
-  local name dir sha url
+  pin https://github.com/wzzheng/StreamVGGT "$ROOT/third_party/StreamVGGT" 05682bcb05683c4c71522e9cb618fc8ca349063c
+  pin https://github.com/Inception3D/TTT3R "$TTT3R" edd6d8c000aaf2ef0f588403e1b3bd3300a54cc4
+  echo "ok       StreamVGGT @ 05682bc, TTT3R @ edd6d8c"
+  local name dir sha url path
   while IFS='|' read -r name dir sha url; do
     [ -n "$name" ] && fetch "$name" "$dir" "$sha" "$url"
   done <<< "$DOWNLOADS"
+  while IFS='|' read -r path sha url; do  # appended, not rewritten: G38's convert adds the converted file's line
+    [ -n "$path" ] || continue
+    fetch "$(basename "$path")" "$WEIGHTS/$(dirname "$path")" "$sha" "$url"
+    grep -qs "  $path\$" "$WEIGHTS/SHA256SUMS" || echo "$sha  $path" >> "$WEIGHTS/SHA256SUMS"
+  done <<< "$RECON_WEIGHTS"
   while IFS='|' read -r name dir sha url; do  # bench/capacity.py stamps this file into every run's meta.json
     [ -n "$name" ] && echo "$sha  $name"
   done <<< "$(echo "$DOWNLOADS" | grep -e '\.pth|' -e '\.safetensors|')" > "$STREAMSPLAT/checkpoints/SHA256SUMS"
@@ -81,7 +104,10 @@ build() {
   arch=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -1)
   docker build $DOCKER_BUILD_ARGS --build-arg TORCH_CUDA_ARCH_LIST="$arch" -t "$STREAMSPLAT_IMAGE" \
     -f docker/streamsplat/Dockerfile "$STREAMSPLAT"
+  docker build $DOCKER_BUILD_ARGS --build-arg TORCH_CUDA_ARCH_LIST="$arch" \
+    --build-context curope="$TTT3R/src/croco/models/curope" -t "$RECON_IMAGE" -f docker/recon/Dockerfile docker/recon
   docker build $DOCKER_BUILD_ARGS -t "$TEXLIVE_IMAGE" docker/texlive-report
+  bash experiments/stateful-recon/run_G38_cut3r-step0.sh convert
 }
 
 in_image() {  # in_image <gpu flag or ""> <writable dir> <command...>: the StreamSplat image, offline, as the runners use it
@@ -184,11 +210,11 @@ report() {
   echo "report: $REPORT/main.pdf"
 }
 
-[ $# -gt 0 ] || { sed -n '2,13p' "$0"; exit 2; }
+[ $# -gt 0 ] || { sed -n '2,14p' "$0"; exit 2; }
 for step in "$@"; do
   case $step in
     setup|build|smoke|experiments|report) "$step" ;;
     all) setup; build; smoke; experiments; report ;;
-    *) echo "unknown step: $step"; sed -n '2,13p' "$0"; exit 2 ;;
+    *) echo "unknown step: $step"; sed -n '2,14p' "$0"; exit 2 ;;
   esac
 done

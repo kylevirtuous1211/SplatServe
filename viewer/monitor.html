@@ -1,75 +1,75 @@
 <!doctype html>
-<html lang="zh-Hant">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>SplatServe Monitor</title>
   <link rel="stylesheet" href="/src/ssu/ui.css" />
   <style>
-    .view::before { content: "等待預覽…"; }
-    .view.nopreview::before { content: "預覽關閉（server 沒有轉送畫面）"; }
-    #empty { color: var(--ink-3); padding: 40px; text-align: center; border: 1px dashed var(--line); border-radius: 8px; grid-column: 1 / -1; }
+    .view::before { content: "Waiting for a preview…"; }
+    .view.nopreview::before { content: "Preview off (the server does not forward results)"; }
+    #empty { color: var(--ink-3); padding: 48px; text-align: center; border-radius: 20px; box-shadow: var(--well); grid-column: 1 / -1; }
     .row.lat { grid-template-columns: 62px 1fr 58px 58px 52px; }
     .row.thr { grid-template-columns: 62px 1fr 64px 48px; }
-    .meter { height: 8px; border-radius: 4px; background: var(--grid); overflow: hidden; margin-top: 8px; }
-    .meter > div { height: 100%; background: var(--neutral-line); }
-    .banner { display: none; margin: 12px 20px 0; padding: 8px 12px; border: 1px solid var(--critical); border-radius: 6px; color: var(--critical); }
+    .meter { height: 12px; border-radius: 6px; padding: 2px; box-shadow: var(--pressed); margin-top: 10px; }
+    .meter > div { height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--accent), var(--accent-deep)); }
+    .banner { display: none; margin: 0 28px 16px; padding: 10px 16px; border-radius: 14px; box-shadow: var(--pressed); color: var(--critical); font-weight: 600; }
   </style>
 </head>
 <body>
   <header>
     <h1>SplatServe Monitor</h1>
-    <span class="sub">一張 GPU · 多位使用者</span>
+    <span class="sub">One GPU · many users</span>
     <span class="spacer"></span>
-    <span class="chip" id="live"><span class="dot"></span><span id="live-text">連線中</span></span>
+    <span class="chip" id="live"><span class="dot"></span><span id="live-text">Connecting</span></span>
     <span class="chip" id="server-chip">–</span>
     <span class="chip" id="clock">--:--:--</span>
   </header>
   <div class="banner" id="banner" role="alert"></div>
   <main>
-    <section id="grid" aria-label="使用者的重建畫面"><div id="empty">還沒有使用者。開 user.html 連線，或用 fake-server 的 --sim-users。</div></section>
+    <section id="grid" aria-label="Users' reconstructions"><div id="empty">No users yet. Open user.html and connect, or start fake-server with --sim-users.</div></section>
     <aside>
       <div class="panel">
         <div class="panel-head">
           <span class="card-title">Server</span>
-          <span class="badge sim" id="fake-badge" style="display:none" title="結果來自 fake-server.mjs 重播的錄檔">ⓘ 假 server</span>
+          <span class="badge sim" id="fake-badge" style="display:none" title="Results are recordings replayed by fake-server.mjs">ⓘ Fake server</span>
         </div>
         <div class="card-body">
           <div class="tiles">
             <div class="tile">
-              <div class="label">服務中 / 被拒</div>
+              <div class="label">Serving / rejected</div>
               <div class="value"><span id="users">0</span><span class="unit">/ <span id="rejected">0</span></span></div>
             </div>
             <div class="tile">
-              <div class="label">GPU 記憶體</div>
+              <div class="label">GPU memory</div>
               <div class="value"><span id="mem">–</span><span class="unit">MiB</span></div>
               <div id="mem-spark"></div>
             </div>
           </div>
-          <div class="section-head"><span class="t">GPU 負載</span><span class="c">計畫 / 實際（近 10 秒）</span></div>
+          <div class="section-head"><span class="t">GPU load</span><span class="c">planned / actual, last 10 s</span></div>
           <div class="kv">
-            <span>計畫</span><span id="load-plan">–</span>
-            <span>實際</span><span id="load-real">–</span>
+            <span>Planned</span><span id="load-plan">–</span>
+            <span>Actual</span><span id="load-real">–</span>
           </div>
           <div class="meter" aria-hidden="true"><div id="load-bar" style="width:0%"></div></div>
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><span class="card-title">端到端延遲</span><span class="c" style="margin-left:auto;color:var(--ink-3);font-size:12px">SLO p95 ≤ 1 s</span></div>
+        <div class="panel-head"><span class="card-title">End-to-end latency</span><span class="badge" style="color:var(--ink-2)">SLO p95 ≤ 1 s</span></div>
         <div class="card-body">
           <div class="rows" id="lat-rows">
-            <div class="row lat head"><span>使用者</span><span>近 60 張</span><span class="num">p50</span><span class="num">p95</span><span class="num"></span></div>
+            <div class="row lat head"><span>User</span><span>Last 60</span><span class="num">p50</span><span class="num">p95</span><span class="num"></span></div>
           </div>
-          <div class="foot">端到端 = keyframe 釋出到使用者第一次畫出結果（server 用 shown 計算）。趨勢圖刻度 0–500 ms。</div>
+          <div class="foot">End to end: from keyframe release to the user first drawing its result (the server computes it from shown). Trend scale 0–500 ms.</div>
         </div>
       </div>
       <div class="panel">
-        <div class="panel-head"><span class="card-title">每秒結果數</span></div>
+        <div class="panel-head"><span class="card-title">Results per second</span></div>
         <div class="card-body">
           <div class="rows" id="thr-rows">
-            <div class="row thr head"><span>使用者</span><span>server 計算延遲</span><span class="num">結果/秒</span><span class="num">drop</span></div>
+            <div class="row thr head"><span>User</span><span>Server compute</span><span class="num">Results/s</span><span class="num">drop</span></div>
           </div>
-          <div class="foot">計算延遲刻度 0–200 ms。結果/秒和 1 / period 比，低了就是跟不上；drop 是網路送不出去而丟掉的結果。</div>
+          <div class="foot">Compute scale 0–200 ms. Compare results/s with 1 / period: lower means the user is falling behind. Drop counts results discarded because the network could not send them.</div>
         </div>
       </div>
     </aside>
