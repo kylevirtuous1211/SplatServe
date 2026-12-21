@@ -22,6 +22,7 @@ Routes, on one port (default 127.0.0.1:8765), as issue #20 and its comments fix 
                          state; with preview=1 also every SSU1 result, the same bytes the user gets. A dashboard (or
                          bench/splatctl.py) may send SplatVisor commands, {"cmd": ..., "id": ...}, answered by
                          {"event": "reply", "id": ..., "ok": ..., ...}; see SplatVisor below.
+  GET /sample.mp4        the --video clip (KITTI-360 by default), the user page's 範例影片.
   GET anything else      the files under --static (the viewer's `npm run build` output), index.html for "/".
 /user accepts any Origin (the pages may come from another port). /control accepts a web page only from this server's
 own origin or --allow-origin (vite's dev server by default), and tools that send no Origin; with --control-token
@@ -1053,6 +1054,9 @@ class Server:
         route = urllib.parse.urlparse(path).path
         if route in ("/user", "/control", "/migrate"):
             return None
+        if route == "/sample.mp4" and Path(self.args.video).is_file():  # the user page's 範例影片: the warm-up clip
+            return http.HTTPStatus.OK, [("Content-Type", "video/mp4"), ("Cache-Control", "max-age=3600"),
+                                        ("Cross-Origin-Resource-Policy", "same-origin")], Path(self.args.video).read_bytes()
         root = Path(self.args.static).resolve() if self.args.static else None
         if root is None:
             return http.HTTPStatus.NOT_FOUND, [("Content-Type", "text/plain")], b"SplatServe: WebSocket routes /user and /control\n"
