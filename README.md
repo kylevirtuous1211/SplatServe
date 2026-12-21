@@ -32,11 +32,11 @@ Memory is not the limit: 14 users use 4,884 MiB, about 10% of the card.
 | `experiments/<study>/run_G<n>_<slug>.sh` | The runners of the four final experiments: G8 (quality of the released model), G12 (bf16 model), G15 (released against Opt), G16 (Opt+DepthBF16). Each writes its numbers to `outputs/` (untracked). |
 | `experiments/isolation/run_G21_heavy-user-round-robin.sh` | Issue #5's first step: does one user who sends keyframes too fast delay the others, and does serving the users in turn (`--policy rr`) stop it? |
 | `experiments/isolation/run_G41_cross-env-step0.sh` | StreamSplat and StreamVGGT, each in its own container on one GPU (registered for a nano4 H200; it ran on this machine's RTX 6000 Ada after the H200 smoke job failed): does time-slicing, MPS or MPS with an SM cap keep the light tenant's update time? No: LOG.md G41. The header holds the registration; `experiments/isolation/g41.py` runs one arm and computes the checks and numbers, `bench/tenant_loop.py` is one tenant, and `probes/g41_metrics_check.py` checks the metrics on synthetic runs. |
-| `experiments/stateful-recon/` | The first step for two models that remember past frames: G37 (StreamVGGT) and G38 (CUT3R/TTT3R), each one user's per-frame time and memory on our GPU against the published speeds. Each runner's header holds its registration; `bench/streamvggt_step.py` and `bench/cut3r_step.py` hold the per-user step functions, `bench/recon_lib.sh` the measurement hygiene both share. |
+| `experiments/stateful-recon/` | The first step for models that remember past frames: G37 (StreamVGGT) and G38 (CUT3R/TTT3R), each one user's per-frame time and memory on our GPU against the published speeds; G42 and G43 (S2Tok against ReCoSplat, the whole-scene models that replace StreamSplat; G43 selects S2Tok). Each runner's header holds its registration; `bench/streamvggt_step.py`, `bench/cut3r_step.py` and `bench/wholescene_step0.py` hold the per-user code, `bench/recon_lib.sh` the measurement hygiene they share. |
 | `probes/` | Checks that the runners call before they time anything: model equivalence, and the server's scheduling (`scheduler_check.py`, `serve_policy_check.py`). |
 | `LOG.md` | The experiment log: question, command, number and what each entry overturns. Read an entry when you need the evidence for a number. |
 | `.claude/rules/` | Rules for coding agents, such as the check before every push. |
-| `docker/` | The StreamSplat image, the recon image (StreamVGGT and CUT3R/TTT3R, for G37 and G38) and the TeX image. |
+| `docker/` | The StreamSplat image, the recon image (StreamVGGT and CUT3R/TTT3R, for G37 and G38), the S2Tok and ReCoSplat images (G42, G43) and the TeX image. |
 | `docs/reports/progress_2026-11/` | The report's LaTeX source and figures. |
 | `reproduce.sh` | Fetch, build, check and rerun everything below. |
 | `viewer/` | The browser side (#3): WebSplatter plus the user page and the monitor of #20, and a fake server to develop them without a GPU. See [Browser viewer](#browser-viewer). |
@@ -75,6 +75,9 @@ You need Linux, an NVIDIA GPU, Docker with the NVIDIA Container Toolkit (and Bui
 - G41's numbers come from `bash experiments/isolation/run_G41_cross-env-step0.sh local` on this machine, which runs only between 01:00 and 06:00 Asia/Taipei and only on an idle GPU without MPS; its outputs go to `outputs/isolation/G41/local/`, and `metrics local` re-derives them.
   The registered nano4 path, whose smoke job failed on the H200 (LOG G41), runs over an open `ssh nano4` control socket: `G41_SIF_DIR=<dir with the two SIFs> G41_ACCOUNT=<the NCHC project the plan approved> G41_NANO_USER=<your nano4 user> bash experiments/isolation/run_G41_cross-env-step0.sh stage`, then, with `G41_NANO_USER` still set, `smoke`, `fetch`, `metrics smoke`, `submit`, `fetch` and `metrics`.
   `python3 probes/g41_metrics_check.py` checks the metrics and bug checks on synthetic runs, without a GPU.
+- G43 (and G42 before it) run in their own images: `bash experiments/stateful-recon/run_G43_whole-scene-step0.sh setup` clones S2Tok and ReCoSplat and downloads their weights (sha256 in `third_party/weights/SHA256SUMS`), `build` builds both images, then the runner with no argument runs every arm on the Mip-NeRF 360 scenes (`MIPNERF360`, default `~/datasets/mipnerf360/360_v2`), and `metrics` recomputes `outputs/stateful-recon/G43/metrics.json`.
+  It shares G37's lock, calibration and quiet-CPU rule.
+  G42's runner, which stopped at its reproduction check on a misquoted reference, is kept at the tag `g42-whole-scene-step0`; to rerun it, take the runner and `bench/wholescene_step0.py` from d5faa28, where it ran (LOG G42).
 
 ## Live server
 
