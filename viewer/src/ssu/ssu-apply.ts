@@ -1,18 +1,20 @@
 // Applying one SSU1 update to the buffers the renderer draws from, shared by the replay player
-// (ssu-player.ts) and the external mode (ssu-external.ts). Every update has the same number of
-// Gaussians, so the GPU buffers made by ssu-loader.ts are overwritten, never reallocated.
+// (ssu-player.ts) and the external mode (ssu-external.ts). Every StreamSplat update has the same
+// number of Gaussians, and a static scene's buffers hold its capacity, so the GPU buffers made by
+// ssu-loader.ts are overwritten, never reallocated.
 // Timings and the frame rate go to window.__ssu for the pages that embed the viewer.
 //
 // Two paths (G33):
 //   CPU (default, G28): parse and evaluate in JavaScript (evaluateAt), then writeBuffer the result.
 //   GPU (ssu_gpu=1):    copy the raw payload to the GPU and evaluate there (ssu-gpu.ts).
+//                       StreamSplat updates only; static scenes always take the CPU path.
 // With the GPU path, ssu_interp=replay re-evaluates every frame at t = (now - arrival) / period,
 // clamped to 1, so the motion from the older keyframe to the newer one plays over one period
 // (ssu_replay_ms, default 1000) instead of the picture jumping once per update.
 // gpu_timing=1 (with timestamp-query) collects the renderer's per-stage GPU time every 2 s.
 import type { PLYObject } from '../ply-loader';
 import type { GaussianRenderer } from '../gaussian-renderer';
-import { parseSsu, evaluateAt, type Evaluated, type EvaluateOptions } from './ssu';
+import { parseHeader, parseSsu, evaluateAt, evaluateStatic, GS_STRIDE, type Evaluated, type EvaluateOptions, type SsuUpdate } from './ssu';
 import { GpuEvaluator, type CheckResult } from './ssu-gpu';
 
 export interface GpuStageMs { cull: number[]; preprocess: number[]; sort: number[]; render: number[]; eval: number[]; }
@@ -97,27 +99,46 @@ export function createApplier(device: GPUDevice, pc: PLYObject, opts: { t: numbe
         };
     }
 
+    // A static scene's count changes from update to update: write its rows, and zero the rows the
+    // previous update drew past them (opacity 0 is never drawn). The first update clears every row.
+    let drawnRows = pc.num_points;
+    function writeStatic(u: SsuUpdate) {
+        if (u.header.sh_degree !== pc.sh_degree) throw new Error(`update has SH degree ${u.header.sh_degree}, the buffers hold ${pc.sh_degree}`);
+        const n = u.header.count;
+        evaluateStatic(u, pc.gaussian_cpu, pc.sh_cpu);
+        const rows = Math.max(n, drawnRows);
+        pc.gaussian_cpu.fill(0, n * GS_STRIDE, rows * GS_STRIDE);
+        device.queue.writeBuffer(pc.gaussian_3d_buffer, 0, pc.gaussian_cpu, 0, rows * GS_STRIDE);
+        device.queue.writeBuffer(pc.sh_buffer, 0, pc.sh_cpu, 0, n * pc.sh_stride);
+        drawnRows = n;
+    }
+
     // Apply one update; resolves when the GPU has finished it.
     async function apply(buffer: ArrayBuffer): Promise<Applied> {
-        if (evaluator && !stats.check) {   // first update: the bug check, outside the timed part
-            stats.check = await evaluator.selfCheck(buffer, opts.t);
+        const gpu = evaluator && parseHeader(buffer).kind !== 'static' ? evaluator : null;
+        if (gpu && !stats.check) {   // first update: the bug check, outside the timed part
+            stats.check = await gpu.selfCheck(buffer, opts.t);
             console.log(`[ssu] GPU evaluation against CPU: max normalised error ${stats.check.maxErr.toExponential(2)} (component ${stats.check.component})`);
         }
         const a = performance.now();
         let user: number, keyframe: number;
-        if (evaluator) {
-            const h = evaluator.upload(buffer);
+        if (gpu) {
+            const h = gpu.upload(buffer);
             user = h.user; keyframe = h.keyframe;
-            if (replay) { arrival = performance.now(); evaluator.evaluateNow(0); }   // the first frame shows t = 0
-            else evaluator.evaluateNow(opts.t);
+            if (replay) { arrival = performance.now(); gpu.evaluateNow(0); }   // the first frame shows t = 0
+            else gpu.evaluateNow(opts.t);
         } else {
             const u = parseSsu(buffer);
-            if (u.header.count !== pc.num_points) {
-                throw new Error(`update has ${u.header.count} Gaussians, the buffers hold ${pc.num_points}`);
+            if (u.header.kind === 'static') {
+                writeStatic(u);
+            } else {
+                if (u.header.count !== pc.num_points) {
+                    throw new Error(`update has ${u.header.count} Gaussians, the buffers hold ${pc.num_points}`);
+                }
+                scratch = evaluateAt(u, opts.t, opts, scratch);
+                device.queue.writeBuffer(pc.gaussian_3d_buffer, 0, scratch.gaussian);
+                device.queue.writeBuffer(pc.sh_buffer, 0, scratch.sh);
             }
-            scratch = evaluateAt(u, opts.t, opts, scratch);
-            device.queue.writeBuffer(pc.gaussian_3d_buffer, 0, scratch.gaussian);
-            device.queue.writeBuffer(pc.sh_buffer, 0, scratch.sh);
             user = u.header.user; keyframe = u.header.keyframe;
         }
         const b = performance.now();

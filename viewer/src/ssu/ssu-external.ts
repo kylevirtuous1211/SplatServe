@@ -8,6 +8,7 @@
 //   parent -> viewer  { type: 'ssu', buffer: ArrayBuffer }        one SSU1 message; transfer the buffer
 //   viewer -> parent  { type: 'ssu-shown', user, keyframe, applyMs }   first frame drawn with it
 //   viewer -> parent  { type: 'ssu-error', message }
+//   parent -> viewer  { type: 'ssu-camera', action, on }           an on-screen camera button (orbit-control.ts)
 //
 // If updates arrive faster than they are drawn, only the newest waiting one is kept, as the server
 // keeps at most one unsent result per user (#20).

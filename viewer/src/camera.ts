@@ -139,9 +139,16 @@ export class Camera {
   }
   
   readonly uniform_buffer: GPUBuffer;
+
+  // The SSU 3D view uses a narrow field of view (ssu.ts, FOV_3D) and zooms by narrowing it further.
+  set_fov_y(fovY: number): void {
+    this.fovY = fovY;
+    this.on_update_canvas();
+  }
   
   position = vec3.create();
   rotation = mat4.create();
+  far = 100;   // a static SSU1 scene (ssu.ts) of unknown scale moves it out to 20 x its radius
   private fovY: number = 45 / 180 * Math.PI;
   private fovX: number;
   private focal: Vec2 = vec2.create();
@@ -158,7 +165,7 @@ export class Camera {
     let offset = 0;
 
     this.view_matrix = get_view_matrix(this.rotation, this.position);
-    this.proj_matrix = get_projection_matrix(0.01, 100, this.fovX, this.fovY);
+    this.proj_matrix = get_projection_matrix(0.01, this.far, this.fovX, this.fovY);
 
     const inv_view_matrix = mat4.inverse(this.view_matrix);
     vec3.transformMat4Upper3x3(vec3.create(0, 0, 1), inv_view_matrix, this.look);

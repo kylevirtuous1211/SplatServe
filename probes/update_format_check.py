@@ -2,7 +2,9 @@
   1. Synthetic updates shaped like OptD's pred_gs (73,728 Gaussians, value ranges of a real update, one constant
      channel): fp32 decodes bit-exact, fp16 equals a float16 cast, q8 is within half a step of every value;
      the payload starts at a multiple of 8 and every field at a multiple of 4 (JavaScript typed arrays need it).
-  2. capacity.Streamer with 2 users and 3 updates each over loopback: the viewers log every update, and the
+  2. A static update shaped like S2Tok's whole scene (128,000 Gaussians, SH degree 1): the same three checks, the
+     header's kind, sh_degree, capacity, centre and radius, and no anchors.
+  3. capacity.Streamer with 2 users and 3 updates each over loopback: the viewers log every update, and the
      recorded .ssu files equal the bytes sent.
 Prints UPDATE_FORMAT_OK. Usage (in the StreamSplat image, no --gpus): python probes/update_format_check.py"""
 import json, struct, sys, tempfile, time
@@ -39,6 +41,32 @@ for fmt in update_format.FORMATS:
             assert (error <= step / 2 * 1.001 + 1e-6).all(), (name, error.max(), step.max())
             worst = max(worst, float((error / step).max()))
     print(f"{fmt}: {len(message):,} bytes, round trip OK" + (f" (worst error {worst:.3f} steps)" if fmt == "q8" else ""))
+
+S = 128000
+static = {"xyz": torch.randn(1, S, 3) * 3, "rot": torch.nn.functional.normalize(torch.randn(1, S, 4), dim=-1),
+          "scale": torch.rand(1, S, 3) * 8 - 9, "opacity": torch.rand(1, S, 1), "sh": torch.randn(1, S, 4, 3) * 0.5,
+          "_kind": "static", "_header": {"sh_degree": 1, "capacity": S, "center": [0.1, 0.2, 3.0], "radius": 4.5}}
+for fmt in update_format.FORMATS:
+    message = update_format.encode(static, 0, fmt, meta)
+    header, out = update_format.decode(message)
+    length = struct.unpack("<I", message[4:8])[0]
+    assert (8 + length) % 8 == 0 and all(entry["offset"] % 4 == 0 for entry in header["fields"]), fmt
+    assert header["kind"] == "static" and "anchors" not in header and header["sh_degree"] == 1, header
+    assert header["capacity"] == S and header["center"] == [0.1, 0.2, 3.0] and header["radius"] == 4.5, header
+    assert [entry["name"] for entry in header["fields"]] == list(update_format.STATIC_FIELDS), header
+    for name in update_format.STATIC_FIELDS:
+        want = static[name][0].numpy()
+        if fmt == "fp32":
+            assert np.array_equal(out[name], want), name
+        elif fmt == "fp16":
+            assert np.array_equal(out[name], want.astype(np.float16).astype(np.float32)), name
+        else:
+            entry = next(e for e in header["fields"] if e["name"] == name)
+            error = np.abs(out[name].reshape(S, -1) - want.reshape(S, -1))
+            magnitude = np.abs(want.reshape(S, -1)).max(axis=0)  # float32 rounding of min + q * step at |x| ~ 13
+            tolerance = np.asarray(entry["step"], np.float32) / 2 + magnitude * 4e-6 + 1e-6
+            assert (error <= tolerance).all(), (name, error.max())
+    print(f"static {fmt}: {len(message):,} bytes ({len(message) / S:.1f} per Gaussian), round trip OK")
 
 run = Path(tempfile.mkdtemp())
 streamer = capacity.Streamer(2, 8766, run, record=1)
