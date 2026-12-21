@@ -100,6 +100,7 @@ ssh -N -L 8765:127.0.0.1:8765 -L 8766:127.0.0.1:8766 -L 8767:127.0.0.1:8767 <ser
 
 Each laptop then opens http://localhost:8765/, whose banner links the user page of each model: `user.html?server=ws://localhost:8766` and `8767` for StreamVGGT and CUT3R.
 The StreamSplat and S2Tok links open one user page with a button that switches between the two servers (`user.html?servers=StreamSplat=<url>,S2Tok=<url>&server=<the first one to join>`); the banner derives their URLs from its own address, ports 8765 and 8768 over http and 443 and 8443 over https (the tailnet's `tailscale serve`).
+Opened with neither parameter, `user.html` derives the same two servers from its own address (`viewer/src/ssu/servers.ts`); the pad under its view moves the camera while held, and two fingers zoom and pan (`viewer/ssu/check-orbit.ts` checks both in Node).
 Only the StreamSplat server needs `--static`, because the pages reach the other two through `?server=`; `monitor.html?server=ws://localhost:8766` watches another server, since `bench/live.sh` lets the pages from 8765 into the other two servers' `/control`.
 The new links need a fresh viewer build (`cd viewer && npm run build`).
 

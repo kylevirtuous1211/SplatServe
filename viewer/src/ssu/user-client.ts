@@ -14,16 +14,21 @@
 // tells the server when it is hidden or shown ({"event":"idle"/"active"}), so the server can suspend it.
 // servers=Name=wss://host,Name=wss://host:port puts one button per server (one model each) in the header; the
 // page first joins server= or else the first one, and pressing another ends this session and joins that server.
+// With neither server= nor servers=, the list is the live demo's two servers (servers.ts) and the page first joins
+// the one at its own address.
 import { sparkline, HISTORY } from './sparkline';
 import type { SsuStats } from './ssu-apply';
 import { measureConfig, environment, clearStats, snapshotStats, banner, report, guardVisibility, INTERRUPTED_TEXT, viewerQuery } from './measure';
+import { demoServers } from './servers';
 
 const params = new URLSearchParams(window.location.search);
-const SERVERS = (params.get('servers') ?? '').split(',').map((entry) => {
+const LISTED = (params.get('servers') ?? '').split(',').map((entry) => {
     const cut = entry.indexOf('=');
     return { name: entry.slice(0, cut).trim(), url: entry.slice(cut + 1).trim().replace(/\/$/, '') };
 }).filter((s) => s.name && /^wss?:\/\/./.test(s.url));
-const SERVER = (params.get('server') ?? SERVERS[0]?.url ?? 'ws://localhost:8765').replace(/\/$/, '');
+const SERVERS = LISTED.length || params.has('server') ? LISTED : demoServers(window.location);
+const SERVER = (params.get('server') ?? SERVERS.find((s) => new URL(s.url).host === window.location.host)?.url
+    ?? SERVERS[0]?.url ?? 'ws://localhost:8765').replace(/\/$/, '');
 let server = SERVER;   // changes when the session is migrated to another server or the user picks another model
 const W = 512, H = 288, JPEG_QUALITY = 0.85;
 const $ = (id: string) => document.getElementById(id)!;
