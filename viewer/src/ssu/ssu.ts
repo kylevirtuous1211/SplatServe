@@ -1,16 +1,21 @@
 // SSU1: one StreamSplat update for one user (docs/update-format.md in the project repo).
 //
 // This file has no WebGPU code, so the same functions run in the browser and in Node tests.
-// It does two things:
+// It does three things:
 //   parseSsu(buffer)       bytes -> header + float32 arrays, one per field
 //   evaluateAt(update, t)  StreamSplat's fields at time t -> WebSplatter's per-Gaussian layout
+//   evaluateStatic(...)    a static scene's fields (header "kind": "static") -> the same layout
 //
-// Every "how to read a number" rule lives in evaluateAt and the constants below, so a change in
-// StreamSplat's conventions is fixed here and nowhere else.
+// Every "how to read a number" rule lives in evaluateAt, evaluateStatic and the constants below, so
+// a change in StreamSplat's or S2Tok's conventions is fixed here and nowhere else.
+
+import { quat, vec3 } from 'wgpu-matrix';
+import { build_cov } from '../utils/util';
 
 export const SSU_MAGIC = 'SSU1';
 export const SSU_FIELDS = ['xyz', 'rot', 'scale', 'opacity', 'rgb'] as const;
-export type SsuFieldName = typeof SSU_FIELDS[number];
+export const STATIC_FIELDS = ['xyz', 'rot', 'scale', 'opacity', 'sh'] as const;
+export type SsuFieldName = typeof SSU_FIELDS[number] | typeof STATIC_FIELDS[number];
 
 export interface SsuFieldHeader {
     name: SsuFieldName;
@@ -31,13 +36,20 @@ export interface SsuHeader {
     release: number;       // Unix time (s) the keyframe was released
     server_end?: number;   // Unix time (s) the server finished the update
     fields: SsuFieldHeader[];
+    // static scenes only; parseSsu checks that sh_degree and capacity are there
+    kind?: 'static';
+    sh_degree?: number;
+    capacity?: number;     // the most Gaussians the stream can send
+    center?: [number, number, number];
+    radius?: number;
     [key: string]: unknown;
 }
 
 export interface SsuUpdate {
     header: SsuHeader;
     // Every field decoded to float32, flattened in C order: xyz [N*2*3], rot [N*2*4],
-    // scale [N*2], opacity [N*3], rgb [N*3].
+    // scale [N*2], opacity [N*3], rgb [N*3]; a static scene's xyz [N*3], rot [N*4], scale [N*3],
+    // opacity [N], sh [N*K*3].
     fields: Record<SsuFieldName, Float32Array>;
     byteLength: number;
 }
@@ -55,15 +67,17 @@ function halfToFloat(h: number): number {
     return sign * Math.pow(2, exp - 15) * (1 + frac / 1024);
 }
 
-export function parseSsu(buffer: ArrayBuffer): SsuUpdate {
+export function parseHeader(buffer: ArrayBuffer): SsuHeader {
     const bytes = new Uint8Array(buffer);
     const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
     if (magic !== SSU_MAGIC) throw new Error(`not an SSU1 update (magic "${magic}")`);
+    const headerLength = new DataView(buffer).getUint32(4, true);
+    return JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + headerLength))) as SsuHeader;
+}
 
-    const view = new DataView(buffer);
-    const headerLength = view.getUint32(4, true);
-    const header = JSON.parse(new TextDecoder().decode(bytes.subarray(8, 8 + headerLength))) as SsuHeader;
-    const base = 8 + headerLength;
+export function parseSsu(buffer: ArrayBuffer): SsuUpdate {
+    const header = parseHeader(buffer);
+    const base = 8 + new DataView(buffer).getUint32(4, true);
     if (base % 8 !== 0) throw new Error(`payload starts at byte ${base}, not a multiple of 8`);
 
     const fields = {} as Record<SsuFieldName, Float32Array>;
@@ -93,8 +107,12 @@ export function parseSsu(buffer: ArrayBuffer): SsuUpdate {
         }
         fields[f.name] = out;
     }
-    for (const name of SSU_FIELDS) {
+    if (header.kind !== undefined && header.kind !== 'static') throw new Error(`unknown update kind "${header.kind}"`);
+    for (const name of header.kind === 'static' ? STATIC_FIELDS : SSU_FIELDS) {
         if (!fields[name]) throw new Error(`field ${name} missing`);
+    }
+    if (header.kind === 'static' && !(Number.isInteger(header.sh_degree) && header.count <= header.capacity!)) {
+        throw new Error(`static update needs sh_degree and count (${header.count}) <= capacity (${header.capacity})`);
     }
     return { header, fields, byteLength: buffer.byteLength };
 }
@@ -238,4 +256,41 @@ export function evaluateAt(update: SsuUpdate, t: number, opts: EvaluateOptions =
         sh[i * 3 + 2] = (rgb[i * 3 + 2] - 0.5) / SH_C0;
     }
     return { numPoints: n, gaussian, sh, hidden };
+}
+
+// ---------------------------------------------------------------------------------------------
+// Static scenes -> WebSplatter layout
+// ---------------------------------------------------------------------------------------------
+//
+// A static update (S2Tok) is a whole scene in world space: the first keyframe's camera frame with
+// OpenCV axes (x right, y down, z forward), which are WebSplatter's own, so positions are copied as
+// they are. The rest follows the PLY loader (workers/ply-worker.ts): quaternion (w, x, y, z)
+// normalised, log scales, covariance R S S^T R^T; opacity is already activated, and sh [N, K, 3] is
+// WebSplatter's SH layout, colour = 0.5 + the SH evaluation.
+
+export function shStride(shDegree: number): number {
+    return 3 * (shDegree + 1) ** 2;
+}
+
+// Writes the update's Gaussians to the first `count` rows of `gaussian` and `sh` and leaves the
+// rows after them as they are (ssu-loader.ts sizes the arrays for the stream's capacity).
+export function evaluateStatic(update: SsuUpdate, gaussian: Float32Array | Float16Array, sh: Float32Array | Float16Array): void {
+    const n = update.header.count;
+    const { xyz, rot, scale, opacity, sh: coefs } = update.fields;
+    if (coefs.length !== n * shStride(update.header.sh_degree!)) throw new Error(`field sh: ${coefs.length / n} values per Gaussian, SH degree ${update.header.sh_degree} has ${shStride(update.header.sh_degree!)}`);
+    if (n * GS_STRIDE > gaussian.length || coefs.length > sh.length) throw new Error(`update has ${n} Gaussians, the buffers hold ${gaussian.length / GS_STRIDE}`);
+    const q = quat.create();
+    const s = vec3.create();
+    for (let i = 0; i < n; i++) {
+        const g = i * GS_STRIDE;
+        gaussian[g + 0] = xyz[i * 3 + 0];
+        gaussian[g + 1] = xyz[i * 3 + 1];
+        gaussian[g + 2] = xyz[i * 3 + 2];
+        gaussian[g + 3] = opacity[i];
+        quat.set(rot[i * 4 + 1], rot[i * 4 + 2], rot[i * 4 + 3], rot[i * 4 + 0], q);
+        quat.normalize(q, q);
+        vec3.set(Math.exp(scale[i * 3 + 0]), Math.exp(scale[i * 3 + 1]), Math.exp(scale[i * 3 + 2]), s);
+        gaussian.set(build_cov(q, s), g + 4);
+    }
+    sh.set(coefs);
 }

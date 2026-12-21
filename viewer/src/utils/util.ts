@@ -1,3 +1,5 @@
+import { mat3, type Quat, type Vec3 } from 'wgpu-matrix';
+
 /**
  * Asserts `condition` is true. Otherwise, throws an `Error` with the provided message.
  */
@@ -54,4 +56,16 @@ export function sigmoid(x: number): number {
 
 export function PadTo4Bytes(size: number): number {
     return (size + 3) & (~3);
+}
+
+// 3DGS covariance R S S^T R^T as WebSplatter stores it: xx, xy, xz, yy, yz, zz.
+export function build_cov(rot: Quat, scale: Vec3): number[] {
+    const r = mat3.fromQuat(rot);
+    const s = mat3.identity();
+    s[0] = scale[0];
+    s[5] = scale[1];
+    s[10] = scale[2];
+    const l = mat3.mul(r, s);
+    const m = mat3.mul(l, mat3.transpose(l));
+    return [m[0], m[1], m[2], m[5], m[6], m[10]];
 }

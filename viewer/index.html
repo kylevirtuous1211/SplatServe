@@ -7,12 +7,13 @@
   </head>
   <body>
     <div id="splatserve-links" class="splatserve-links">
-      SplatServe：這頁是 WebSplatter 的評測頁。即時串流請選模型開使用者頁：
-      <a href="./user.html?server=ws://localhost:8765">StreamSplat</a>、
-      <a href="./user.html?server=ws://localhost:8766">StreamVGGT</a>、
-      <a href="./user.html?server=ws://localhost:8767">CUT3R</a>，或開 <a href="./monitor.html">監控頁 monitor.html</a>；
-      不要按 Start Evaluation（它會把結果送到外部的 bench server）。
+      Live demo <a id="demo-StreamSplat" href="./user.html?server=ws://localhost:8765">StreamSplat</a> ·
+      <a id="demo-S2Tok" href="./user.html?server=ws://localhost:8768">S2Tok</a>,
+      monitors <a id="monitor-StreamSplat" href="./monitor.html">StreamSplat</a> · <a id="monitor-S2Tok" href="./monitor.html">S2Tok</a>,
+      ssh <a href="./user.html?server=ws://localhost:8766">StreamVGGT</a> · <a href="./user.html?server=ws://localhost:8767">CUT3R</a>.
+      Do not press Start Evaluation.
     </div>
+    <script type="module" src="./src/ssu/front-links.ts"></script>
     <div id="ui-panel-container" class="ui-panel">
       <h4 class="panel-heading">Quick Load</h4>
       <div class="ui-row">

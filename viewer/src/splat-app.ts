@@ -6,9 +6,9 @@ import { mat4, vec3 } from 'wgpu-matrix';
 import { loadFromFile, loadFromURL, PLYObject, PrecisionMode } from './ply-loader.ts';
 import { loadGltfFromFile, loadGltfFromURL } from './gltf-loader.ts';
 import { loadSsuFromURL } from './ssu/ssu-loader.ts';
-import { STREAMSPLAT_IMAGE, DIST, DEPTH_SQUASH, FOV_3D, DIST_3D, PIVOT_D } from './ssu/ssu.ts';
+import { STREAMSPLAT_IMAGE, DIST, DEPTH_SQUASH, FOV_3D, DIST_3D, PIVOT_D, type SsuHeader } from './ssu/ssu.ts';
 import { ssuViewFromUrl } from './ssu/ssu-loader.ts';
-import { OrbitControl, addOrbitBar } from './ssu/orbit-control.ts';
+import { OrbitControl, addOrbitBar, followParentCamera } from './ssu/orbit-control.ts';
 import { startSsuPlayer } from './ssu/ssu-player.ts';
 import { startSsuExternal } from './ssu/ssu-external.ts';
 import { isDebugInteractionEnabled, setupDebugInteractions } from './debug-interactions.ts';
@@ -599,6 +599,23 @@ export default async function init(
         orbit = new OrbitControl(camera, canvas, vec3.create(0, 0, pivotZ), pivotZ, ssuView === '3d' ? FOV_3D : 45 / 180 * Math.PI);
         resetCamera = () => orbit!.reset();
         if (paramsa.get('ssu_ui') !== '0') addOrbitBar(orbit);
+        followParentCamera(orbit);
+    }
+
+    // A static scene (S2Tok's whole scene, ssu.ts): a 50 degree perspective camera that starts at the
+    // first keyframe's camera, the origin, facing the scene's centre, and turns around that centre.
+    // Set once, from the first update, so the later updates never move the user's view.
+    let ssuStatic = false;
+    function viewStaticScene(h: SsuHeader): void {
+        ssuStatic = true;
+        const fov = 50 / 180 * Math.PI;
+        const center = vec3.clone(h.center!);
+        const radius = h.radius!;
+        camera.far = Math.max(camera.far, 20 * radius);
+        if (!orbit) { camera.set_fov_y(fov); return; }
+        const from = vec3.length(center) > 0.1 * radius ? vec3.create(0, 0, 0) : vec3.add(center, vec3.create(0, 0, -2 * radius));
+        orbit.setHome(center, from, fov);
+        console.log(`[ssu] static scene: orbit around (${[...center].map((v) => v.toFixed(3))}) at distance ${orbit.distance.toFixed(3)}, camera at (${[...camera.position].map((v) => v.toFixed(3))}), far ${camera.far.toFixed(1)}`);
     }
     if (debugModeEnabled) {
         setupDebugInteractions({
@@ -639,11 +656,16 @@ export default async function init(
         (pointcloud) => init(pointcloud),
         async (modelUrl, shDegree, reorder, rendererParam) => {
             const format = detectFormat(modelUrl);
-            const pointcloud = format === 'ssu'
-                ? await loadSsuFromURL(modelUrl, device, paramsa)
-                : format === 'gltf'
-                ? await loadGltfFromURL(modelUrl, device, shDegree, reorder)
-                : await loadFromURL(modelUrl, device, shDegree, reorder, plyPrecisionParam);
+            let pointcloud: PLYObject;
+            if (format === 'ssu') {
+                const ssu = await loadSsuFromURL(modelUrl, device, paramsa);
+                if (ssu.header.kind === 'static') viewStaticScene(ssu.header);
+                pointcloud = ssu.pc;
+            } else {
+                pointcloud = format === 'gltf'
+                    ? await loadGltfFromURL(modelUrl, device, shDegree, reorder)
+                    : await loadFromURL(modelUrl, device, shDegree, reorder, plyPrecisionParam);
+            }
             if (rendererParam) {
                 params.renderer = rendererParam as any;
             }
@@ -823,9 +845,10 @@ export default async function init(
         // G28: StreamSplat renders at 288 px high and adds a 0.3 px^2 low-pass to every Gaussian.
         // At a larger canvas the Gaussians and their gaps grow by the scale but the 0.3 does not, so
         // the grid of Gaussians shows through. Scale the low-pass with the canvas, as if the picture
-        // were drawn at 288 px and enlarged. An explicit kernel_size in the URL turns this off.
+        // were drawn at 288 px and enlarged. An explicit kernel_size in the URL turns this off, and a
+        // static scene, which is not StreamSplat's picture, keeps the plain 0.3.
         // Zooming in enlarges the picture as well, so the 3D view's zoom scales it too.
-        const ssuKernel = isSsu && kernelSizeParam === null;
+        const ssuKernel = isSsu && !ssuStatic && kernelSizeParam === null;
         let ssuKernelHeight = -1;
 
         async function frame() {

@@ -11,12 +11,12 @@ let current = 0;
 
 function label(i: number): string {
     const p = new URLSearchParams(list[i].split('?')[1] ?? '');
-    return `${p.get('arm')} 第 ${p.get('run')} 次`;
+    return `${p.get('arm')} run ${p.get('run')}`;
 }
 
 function load(i: number) {
     current = i;
-    status.textContent = `${i + 1} / ${list.length}：${label(i)}`;
+    status.textContent = `${i + 1} / ${list.length}: ${label(i)}`;
     frame.src = list[i];
 }
 
@@ -25,7 +25,7 @@ try {
     if (list.length === 0) throw new Error('empty list');
     load(0);
 } catch (err) {
-    status.textContent = `排程網址有誤：${(err as Error).message}`;
+    status.textContent = `Bad schedule URL: ${(err as Error).message}`;
 }
 
 window.addEventListener('message', (e: MessageEvent) => {
@@ -34,7 +34,7 @@ window.addEventListener('message', (e: MessageEvent) => {
     if (next === current) return;
     if (next === -1) {
         frame.src = 'about:blank';
-        status.textContent = `全部完成（${list.length} 個），可以關掉這個視窗`;
+        status.textContent = `All ${list.length} done; you can close this window`;
         return;
     }
     setTimeout(() => load(next), 1500);   // let the finished page close its connection first

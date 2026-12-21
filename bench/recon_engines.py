@@ -1,5 +1,6 @@
-"""The point-map models behind the live server (bench/live_server.py --model streamvggt|cut3r), with the interface of
-its StreamSplat Engine: decode(jpeg) on a CPU thread, then prime(frame) and update(state, frame) on the GPU thread.
+"""The models behind the live server besides StreamSplat (bench/live_server.py --model streamvggt|cut3r|s2tok), with the
+interface of its StreamSplat Engine: decode(jpeg) on a CPU thread, then prime(frame) and update(state, frame) on the
+GPU thread.
 
 Each keyframe is one call of the per-user step that G37 and G38 checked bitwise against the authors' code:
   streamvggt  bench/streamvggt_step.py at 518x294 (the 512x288 keyframe resized, as G37), bf16 autocast, flash SDPA in
@@ -10,8 +11,11 @@ Each keyframe is one call of the per-user step that G37 and G38 checked bitwise 
               the authors' inference does.
   cut3r       bench/cut3r_step.py at 512x288, fp32, update rule "cut3r" with the authors' attention path
               (return_attn=True); the state is the state tokens and the pose memory.
-The recon image runs it with that model's src/ alone on PYTHONPATH (bench/live.sh), so this module imports model code
-only inside each engine.
+  s2tok       S2Tok (arXiv 2610.08978, G43's choice) at 448x252, the 512x288 keyframe at S2Tok's evaluation size (shorter
+              side 252, sides multiples of 14), bf16, max_scene_tokens 4000; the state is its scene memory, and each
+              update is the WHOLE scene in the first keyframe's camera frame, sent as a static SSU1 update.
+The recon image runs streamvggt and cut3r with that model's src/ alone on PYTHONPATH, the s2tok-live image runs s2tok
+with the S2Tok clone on it (bench/live.sh), so this module imports model code only inside each engine.
 
 gaussians() turns one depth map of the current view into the SSU1 fields the viewer draws for StreamSplat
 (viewer/src/ssu/ssu.ts, docs/update-format.md): one Gaussian per 2x2 pixels at x, z = the pixel's normalised image
@@ -28,7 +32,8 @@ STRIDE = 2  # one Gaussian per 2x2 pixels: 36,864 at 512x288
 SIGMA_PX = 0.65 * STRIDE  # each Gaussian's standard deviation, as viewer/ssu/fake-ssu.mjs's pixel-aligned grid
 PIVOT_D = 0.6  # the viewer's depth that the median depth lands on (ssu.ts PIVOT_D, about StreamSplat's median)
 OPACITY = 0.95
-WEIGHTS = {"streamvggt": "streamvggt/model.safetensors", "cut3r": "cut3r/cut3r_512_dpt_4_64.state_dict.pt"}
+WEIGHTS = {"streamvggt": "streamvggt/model.safetensors", "cut3r": "cut3r/cut3r_512_dpt_4_64.state_dict.pt",
+           "s2tok": "s2tok/s2tok_252.pt"}
 
 
 def gaussians(depth, conf, rgb):
@@ -137,4 +142,83 @@ class Cut3rEngine:
         return state, result
 
 
-ENGINES = {"streamvggt": StreamVGGTEngine, "cut3r": Cut3rEngine}
+SCENE_SCALE = 10.0  # S2Tok puts the first keyframe's median depth near 1; the viewer culls everything nearer than 0.2
+
+
+def static_scene(gaussians, capacity):
+    """A static SSU1 update (bench/update_format.py) of S2Tok's activated Gaussians: the ones the viewer would draw
+    (opacity above 1/255, its cull), scaled by SCENE_SCALE, log scales, and the orbit's centre and radius (the median
+    position and the 90th percentile distance from it)."""
+    keep = gaussians.opacities > 1 / 255
+    means = gaussians.means[keep].float() * SCENE_SCALE
+    center = means.median(dim=0).values
+    radius = torch.quantile((means - center).norm(dim=1), 0.9)
+    fields = {"xyz": means, "rot": gaussians.quats[keep].float(), "scale": (gaussians.scales[keep].float() * SCENE_SCALE).log(),
+              "opacity": gaussians.opacities[keep].float()[:, None], "sh": gaussians.sh[keep].float()}
+    sh_degree = round(gaussians.sh.shape[1] ** 0.5) - 1
+    header = {"sh_degree": sh_degree, "capacity": capacity, "center": center.tolist(), "radius": float(radius)}
+    return {"_kind": "static", "_header": header, **{name: value[None] for name, value in fields.items()}}
+
+
+def scene_rows(gaussians):
+    """G62's --delta: static_scene's fields of every Gaussian, unfiltered, in token order (32 per token)."""
+    return {"xyz": gaussians.means.float() * SCENE_SCALE, "rot": gaussians.quats.float(),
+            "scale": (gaussians.scales.float() * SCENE_SCALE).log(), "opacity": gaussians.opacities.float()[:, None],
+            "sh": gaussians.sh.float()}
+
+
+class S2TokEngine:
+    SIZE = (448, 252)
+
+    def __init__(self, args):
+        from s2tok import load_model
+        torch.backends.cuda.matmul.allow_tf32 = True
+        self.torch = torch
+        self.model = load_model(load_args(args)[0], device="cuda")
+        self.model.config.max_scene_tokens = args.scene_tokens
+        self.capacity = self.model.config.gaussians_per_token * args.scene_tokens
+        self.memory = type(self.model.init_memory())
+        self.active, self.select = getattr(args, "active_tokens", 0), getattr(args, "select", "attn")
+        self.seed, self.scenes = getattr(args, "seed", 0), 0  # the n-th scene started here draws from seed + n
+        self.delta = getattr(args, "delta", False)
+        if self.active:
+            from s2tok_partial import PartialStep
+            self.partial = PartialStep
+
+    def decode(self, data):
+        return decode_rgb(data, self.SIZE)
+
+    def prime(self, frame):
+        return self.update(None, frame)[0]
+
+    def update(self, state, frame):
+        """(the scene memory after this keyframe, the whole scene as a static update); state None is a first keyframe.
+        The memory travels as a dict of its fields, the form the server pauses, snapshots and migrates; with
+        --active-tokens (G56) the partial update's cache travels in the same dict under "_" keys."""
+        import dataclasses
+        with torch.no_grad():
+            state = state or {}
+            cache = {key: value for key, value in state.items() if key.startswith("_")}
+            fields = {key: value for key, value in state.items() if not key.startswith("_")}
+            memory = self.memory(**fields) if fields else self.model.init_memory()
+            image = frame.cuda().float().div_(255)
+            if self.active:
+                if not cache:
+                    self.scenes += 1
+                step = self.partial(self.model, self.active, self.select, "bf16", self.seed + self.scenes - 1)
+                step.load(cache)
+                out, memory = step(image, memory)
+                cache = step.dump()
+            else:
+                out, memory = self.model.step(image, memory, precision="bf16")
+            result = static_scene(out.gaussians, self.capacity)
+            result["_header"].update(tokens=memory.num_tokens, max_tokens=self.model.config.max_scene_tokens)
+            if self.active:
+                result["_header"]["active"] = step.last_active
+            if self.delta:
+                result["_rows"] = scene_rows(out.gaussians)
+            torch.cuda.synchronize()
+        return {**{field.name: getattr(memory, field.name) for field in dataclasses.fields(memory)}, **cache}, result
+
+
+ENGINES = {"streamvggt": StreamVGGTEngine, "cut3r": Cut3rEngine, "s2tok": S2TokEngine}
