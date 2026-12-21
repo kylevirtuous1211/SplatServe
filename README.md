@@ -39,6 +39,7 @@ Memory is not the limit: 14 users use 4,884 MiB, about 10% of the card.
 | `probes/` | Checks that the runners call before they time anything: model equivalence, and the server's scheduling (`scheduler_check.py`, `serve_policy_check.py`), and its fault and takeover (`failover_check.py`, G44). |
 | `LOG.md` | The experiment log: question, command, number and what each entry overturns. Read an entry when you need the evidence for a number. |
 | `.claude/rules/` | Rules for coding agents, such as the check before every push. |
+| `data/README.md` | Every kind of data the project uses (datasets, weights, recordings, outputs, images): where it lives, how to get it and whether it is in git. |
 | `docker/` | The StreamSplat image, the recon image (StreamVGGT and CUT3R/TTT3R, for G37 and G38), the S2Tok and ReCoSplat images (G42, G43) and the TeX image. The StreamSplat Dockerfile's build args select another CUDA and torch for a GPU the pinned torch does not know (Blackwell: the `-cu128` build in its header, used on meow4 for G44); tag such an image apart and run with `STREAMSPLAT_IMAGE` set. |
 | `docs/reports/progress_2026-11/` | The report's LaTeX source and figures. |
 | `reproduce.sh` | Fetch, build, check and rerun everything below. |
