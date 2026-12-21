@@ -14,6 +14,32 @@
       body > header { flex-wrap: wrap; height: auto; padding: 12px 16px; row-gap: 10px; }
       #model:not([hidden]) ~ #server-chip { display: none; }
     }
+    /* The camera pad: thumb-sized keys under the view; a held key keeps moving the camera. */
+    .pad { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin: 0 14px 16px; }
+    .cluster { display: grid; grid-template-columns: repeat(3, 48px); grid-template-rows: auto 48px 48px; gap: 6px; }
+    .cluster .cap { grid-column: 1 / -1; text-align: center; font-size: 11px; font-weight: 800; letter-spacing: 1.2px;
+      text-transform: uppercase; color: var(--ink-2); }
+    .key { width: 48px; height: 48px; padding: 0; border: 0; border-radius: 14px; background: var(--page); color: var(--ink-1);
+      box-shadow: var(--raised-sm); display: grid; place-items: center; cursor: pointer; touch-action: none;
+      user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; -webkit-tap-highlight-color: transparent; }
+    .key svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round;
+      stroke-linejoin: round; pointer-events: none; }
+    .key.held { box-shadow: var(--pressed); color: var(--accent-ink); }
+    .key.gap { visibility: hidden; }
+    @media (max-width: 760px) {
+      .pad { flex-wrap: wrap; justify-content: space-around; row-gap: 12px; }
+    }
+    /* A phone on its side is too short for the pad under the view: the pad moves to the view's right. */
+    @media (orientation: landscape) and (max-height: 520px) {
+      body > header { height: 52px; }
+      header .sub, #model:not([hidden]) ~ #server-chip { display: none; }
+      main > section.panel { display: grid; grid-template-columns: minmax(0, 1fr) auto; }
+      main > section.panel > .panel-head { grid-column: 1 / -1; }
+      .view { aspect-ratio: auto; height: calc(100vh - 150px); margin-bottom: 12px; }
+      .pad { flex-direction: column; justify-content: center; gap: 10px; margin: 0 14px 12px 0; }
+      .cluster { grid-template-rows: 48px 48px; }
+      .cluster .cap { display: none; }
+    }
   </style>
 </head>
 <body>
@@ -37,6 +63,26 @@
         </span>
       </div>
       <div class="view"><iframe id="viewer" title="Reconstruction"></iframe></div>
+      <div class="pad" id="pad">
+        <div class="cluster" role="group" aria-label="Move">
+          <span class="cap">Move</span>
+          <span class="key gap"></span>
+          <button class="key" data-act="forward" aria-label="Forward" title="Forward"><svg viewBox="0 0 24 24"><path d="M12 19V5M5 12l7-7 7 7"/></svg></button>
+          <span class="key gap"></span>
+          <button class="key" data-act="left" aria-label="Left" title="Left"><svg viewBox="0 0 24 24"><path d="M19 12H5M12 5l-7 7 7 7"/></svg></button>
+          <button class="key" data-act="back" aria-label="Back" title="Back"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12l7 7 7-7"/></svg></button>
+          <button class="key" data-act="right" aria-label="Right" title="Right"><svg viewBox="0 0 24 24"><path d="M5 12h14M12 5l7 7-7 7"/></svg></button>
+        </div>
+        <div class="cluster" role="group" aria-label="Look">
+          <span class="cap">Look</span>
+          <button class="key" data-act="turnLeft" aria-label="Turn left" title="Turn left"><svg viewBox="0 0 24 24"><path d="M9 13L4 8l5-5M4 8h10a6 6 0 0 1 0 12h-3"/></svg></button>
+          <button class="key" data-act="up" aria-label="Up" title="Up"><svg viewBox="0 0 24 24"><path d="M6 13l6-6 6 6M6 19l6-6 6 6"/></svg></button>
+          <button class="key" data-act="turnRight" aria-label="Turn right" title="Turn right"><svg viewBox="0 0 24 24"><path d="M15 13l5-5-5-5M20 8H10a6 6 0 0 0 0 12h3"/></svg></button>
+          <button class="key" id="cam-reset" aria-label="Reset view" title="Reset view"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8M5 10v10h14V10"/></svg></button>
+          <button class="key" data-act="down" aria-label="Down" title="Down"><svg viewBox="0 0 24 24"><path d="M6 5l6 6 6-6M6 11l6 6 6-6"/></svg></button>
+          <span class="key gap"></span>
+        </div>
+      </div>
     </section>
     <aside>
       <div class="panel">
