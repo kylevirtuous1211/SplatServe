@@ -6,10 +6,13 @@
 // measurement hook, not part of #20's protocol) and shows that it is done.
 import type { SsuStats } from './ssu-apply';
 
-// Viewer parameters a page passes on to the viewer iframes it embeds (G33: GPU path, replay, GPU timing).
-export const VIEWER_PARAMS = ['ssu_gpu', 'ssu_interp', 'ssu_replay_ms', 'gpu_timing'];
+// Viewer parameters a page passes on to the viewer iframes it embeds (G33: GPU path, replay, GPU timing;
+// the view: ssu_view, ssu_depth, ssu_res).
+export const VIEWER_PARAMS = ['ssu_gpu', 'ssu_interp', 'ssu_replay_ms', 'gpu_timing', 'ssu_view', 'ssu_depth', 'ssu_res'];
 export function viewerQuery(params: URLSearchParams): string {
-    return VIEWER_PARAMS.filter((k) => params.has(k)).map((k) => `&${k}=${encodeURIComponent(params.get(k)!)}`).join('');
+    const query = VIEWER_PARAMS.filter((k) => params.has(k)).map((k) => `&${k}=${encodeURIComponent(params.get(k)!)}`).join('');
+    // Measurement mode keeps the view G28 and G33 measured: the flat slab at 512 x 288.
+    return params.has('measure') && !params.has('ssu_view') ? `${query}&ssu_view=flat` : query;
 }
 
 export interface MeasureConfig { seconds: number; warmup: number; arm: string; run: number; metricsUrl: string; }
@@ -60,9 +63,9 @@ export function snapshotStats(stats: SsuStats) {
 // A small card in the corner that says what the measurement is doing.
 export function banner() {
     const el = document.createElement('div');
-    el.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:20;padding:10px 14px;border-radius:8px;'
-        + 'background:#2d333b;border:1px solid var(--line);color:var(--ink-1);font:13px var(--sans);'
-        + 'box-shadow:0 4px 12px rgba(0,0,0,.3);font-variant-numeric:tabular-nums';
+    el.style.cssText = 'position:fixed;right:20px;bottom:20px;z-index:20;padding:12px 16px;border-radius:14px;'
+        + 'background:var(--page);color:var(--ink-1);font:13px var(--sans);'
+        + 'box-shadow:var(--raised);font-variant-numeric:tabular-nums';
     document.body.appendChild(el);
     let timer = 0;
     return {
@@ -71,7 +74,7 @@ export function banner() {
             clearInterval(timer);
             el.style.color = 'var(--ink-1)';
             const end = performance.now() + seconds * 1000;
-            const tick = () => { el.textContent = `${label}：剩 ${Math.max(0, Math.ceil((end - performance.now()) / 1000))} 秒`; };
+            const tick = () => { el.textContent = `${label}: ${Math.max(0, Math.ceil((end - performance.now()) / 1000))} s left`; };
             tick();
             timer = window.setInterval(tick, 250);
         },
@@ -98,4 +101,4 @@ export function guardVisibility(active: () => boolean, interrupt: () => void, re
     });
 }
 
-export const INTERRUPTED_TEXT = '分頁被遮住或切走，這次不算；切回來後會自動重新暖機';
+export const INTERRUPTED_TEXT = 'The tab was hidden or left, so this run does not count; it warms up again when you come back';

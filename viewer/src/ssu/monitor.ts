@@ -4,9 +4,12 @@
 //
 // URL parameters: server=ws://localhost:8765, preview=1 (0 turns the pictures off),
 // previews=4 (how many users get a picture; every user still gets a row in the tables),
+// peers=ws://127.0.0.1:8766,... (SplatVisor: servers a session may be migrated to), token=<the server's
+// --control-token> (SplatVisor commands; without it the panel only shows),
 // measure=<s> with expect=<n> for G28's measurement: starts once n pictures are drawn (measure.ts).
 import { sparkline, HISTORY, type Spark } from './sparkline';
 import type { SsuStats } from './ssu-apply';
+import { VisorPanel } from './visor-panel';
 import { measureConfig, environment, clearStats, snapshotStats, banner, report, guardVisibility, INTERRUPTED_TEXT, viewerQuery } from './measure';
 
 const params = new URLSearchParams(window.location.search);
@@ -49,8 +52,16 @@ const users = new Map<number, User>();
 let rejected = 0, plannedLoad = 0;
 const services: { t: number; s: number }[] = [];   // (server time, service / batch) of recent results
 const memHistory: number[] = [];
-const memSpark = sparkline('var(--neutral-line)', 'auto', (v) => `${Math.round(v).toLocaleString()} MiB`, '個結果');
+const memSpark = sparkline('var(--neutral-line)', 'auto', (v) => `${Math.round(v).toLocaleString()} MiB`, 'result');
 $('mem-spark').appendChild(memSpark.el);
+
+// SplatVisor: session controls (pause, suspend, profile, snapshot, restore, evict) on the /control socket.
+const visor = new VisorPanel((m) => {
+    if (control?.readyState !== WebSocket.OPEN) return false;
+    control.send(JSON.stringify(m));
+    return true;
+}, colour, (params.get('peers') ?? '').split(',').map((p) => p.trim().replace(/\/$/, '')).filter(Boolean));
+document.querySelector('aside')!.prepend(visor.el);
 
 function addUser(s: { rank: number; join: number; period: number; quality: number }) {
     if (users.has(s.rank)) return;
@@ -62,8 +73,8 @@ function addUser(s: { rank: number; join: number; period: number; quality: numbe
     const thrRow = document.createElement('div');
     thrRow.className = 'row thr';
     thrRow.innerHTML = `${who}<span data-k="spark"></span><span class="num" data-k="rate">–</span><span class="num muted" data-k="drop">0</span>`;
-    const e2eSpark = sparkline(colour(r), 500, (v) => `${v.toFixed(0)} ms`, '張');
-    const latSpark = sparkline(colour(r), 200, (v) => `${v.toFixed(0)} ms`, '張');
+    const e2eSpark = sparkline(colour(r), 500, (v) => `${v.toFixed(0)} ms`, 'frame');
+    const latSpark = sparkline(colour(r), 200, (v) => `${v.toFixed(0)} ms`, 'frame');
     latRow.querySelector('[data-k="spark"]')!.appendChild(e2eSpark.el);
     thrRow.querySelector('[data-k="spark"]')!.appendChild(latSpark.el);
     insertSorted($('lat-rows'), latRow, r);
@@ -77,7 +88,7 @@ function addUser(s: { rank: number; join: number; period: number; quality: numbe
         panel.innerHTML = `
           <div class="panel-head">
             <span class="swatch" style="background:${colour(r)}"></span><span class="name">user ${r}</span>
-            <span class="metrics"><span>keyframe <b data-k="kf">–</b></span><span>端到端 <b data-k="e2e">–</b> ms</span><span><b data-k="fps">–</b> fps</span></span>
+            <span class="metrics"><span>keyframe <b data-k="kf">–</b></span><span>end to end <b data-k="e2e">–</b> ms</span><span><b data-k="fps">–</b> fps</span></span>
           </div>
           <div class="view${PREVIEW ? '' : ' nopreview'}">${PREVIEW ? `<iframe title="user ${r}" src="./?model_url=stream.ssu&ssu_external=1&ssu_label=0${viewerQuery(params)}"></iframe>` : ''}</div>`;
         insertSorted($('grid'), panel, r);
@@ -139,14 +150,31 @@ function onEvent(m: any) {
         case 'snapshot':
             for (const r of [...users.keys()]) removeUser(r);
             m.users.forEach(addUser);
+            visor.keepOnly(m.users.map((u: any) => u.rank));
+            for (const u of m.users) visor.upsert(u);
+            plannedLoad = m.load;
+            if (m.profiles) void visor.refreshSnapshots();   // only the real server has SplatVisor
+            if (m.hibernated !== undefined) visor.setServer({ hibernated: m.hibernated });
+            if (m.batch) visor.setBatch(m.batch);
+            break;
+        case 'admitted': addUser(m); visor.upsert(m); plannedLoad = m.load; break;
+        case 'rejected': rejected++; plannedLoad = m.load; break;
+        case 'left': removeUser(m.rank); visor.remove(m.rank); break;
+        case 'state': {
+            const u = users.get(m.rank);
+            if (u) { u.period = m.period; u.quality = m.quality; }
+            visor.upsert(m);
             plannedLoad = m.load;
             break;
-        case 'admitted': addUser(m); plannedLoad = m.load; break;
-        case 'rejected': rejected++; plannedLoad = m.load; break;
-        case 'left': removeUser(m.rank); break;
+        }
+        case 'reply': visor.onReply(m); break;
+        case 'server': visor.setServer(m); break;
+        case 'batch': visor.setBatch(m); break;
+        case 'restored': break;   // the picture comes as the binary message that follows
         case 'config': {
             const u = users.get(m.rank);
             if (u) { u.period = m.period; u.quality = m.quality; }
+            if (m.rank !== undefined) visor.upsert({ rank: m.rank, period: m.period, quality: m.quality });
             plannedLoad = m.load;
             break;
         }
@@ -160,7 +188,7 @@ function onEvent(m: any) {
         case 'shown': { const u = users.get(m.rank); if (u) push(u.e2e, m.e2e * 1000); break; }
         case 'drop': { const u = users.get(m.rank); if (u && m.stage === 'send') u.drops++; break; }
         case 'error':
-            $('banner').textContent = `server 錯誤：${m.msg}`;
+            $('banner').textContent = `Server error: ${m.msg}`;
             $('banner').style.display = 'block';
             break;
     }
@@ -185,7 +213,7 @@ function render() {
             const p95 = pct(u.e2e, 95);
             q(u.latRow, 'p50').textContent = `${pct(u.e2e, 50).toFixed(0)} ms`;
             q(u.latRow, 'p95').textContent = `${p95.toFixed(0)} ms`;
-            q(u.latRow, 's').innerHTML = p95 <= SLO * 1000 ? '<span class="status ok">✓ 達標</span>' : '<span class="status bad">✕ 超標</span>';
+            q(u.latRow, 's').innerHTML = p95 <= SLO * 1000 ? '<span class="status ok">✓ Met</span>' : '<span class="status bad">✕ Missed</span>';
         }
         const recent = u.resultTimes.filter((t) => t > now - LOAD_WINDOW).length / LOAD_WINDOW;
         q(u.thrRow, 'rate').textContent = `${recent.toFixed(1)} / ${(1 / u.period).toFixed(1)}`;
@@ -205,7 +233,7 @@ const previewed = () => [...users.values()].filter((u) => u.frame?.classList.con
 const statsOf = (u: User) => (u.frame?.contentWindow as any)?.__ssu as SsuStats | undefined;
 
 if (MEASURE) {
-    card!.say(`等待 ${EXPECT} 個畫面…`);
+    card!.say(`Waiting for ${EXPECT} previews…`);
     const wait = setInterval(() => {
         if (phase !== 'idle' || previewed().length < EXPECT) return;
         clearInterval(wait);
@@ -218,7 +246,7 @@ if (MEASURE) {
 
 function startWarmup() {
     phase = 'warmup';
-    card!.countdown('暖機', MEASURE!.warmup);
+    card!.countdown('Warming up', MEASURE!.warmup);
     timer = window.setTimeout(startMeasuring, MEASURE!.warmup * 1000);
 }
 
@@ -226,7 +254,7 @@ function startMeasuring() {
     for (const u of previewed()) { const st = statsOf(u); if (st) clearStats(st); }
     windowStart = Date.now() / 1000;
     phase = 'measuring';
-    card!.countdown(`量測中（條件 ${MEASURE!.arm}，第 ${MEASURE!.run} 次）`, MEASURE!.seconds);
+    card!.countdown(`Measuring (arm ${MEASURE!.arm}, run ${MEASURE!.run})`, MEASURE!.seconds);
     timer = window.setTimeout(finish, MEASURE!.seconds * 1000);
 }
 
@@ -234,15 +262,15 @@ async function finish() {
     phase = 'done';
     const end = Date.now() / 1000;
     const views = previewed().map((u) => ({ rank: u.rank, ...snapshotStats(statsOf(u)!) }));
-    card!.say('送出數字中…');
+    card!.say('Sending the numbers…');
     try {
         await report(MEASURE!, {
             page: 'monitor', arm: MEASURE!.arm, run: MEASURE!.run, start: windowStart, end,
             users: users.size, rejected, restarts, env: await environment(), views,
         });
-        card!.say('完成 ✓ 數字已送出，可以關掉這個分頁', 'var(--good)');
+        card!.say('Done ✓ The numbers are sent; you can close this tab', 'var(--good)');
     } catch (err) {
-        card!.say(`送出失敗：${(err as Error).message}`, 'var(--critical)');
+        card!.say(`Sending failed: ${(err as Error).message}`, 'var(--critical)');
     }
     // Stop drawing and listening, so a finished page does not load the GPU during the next run.
     control?.close();
@@ -260,10 +288,13 @@ function setLive(text: string, cls: '' | 'live' | 'wait' | 'bad') {
 let control: WebSocket | null = null;
 function connect() {
     if (phase === 'done') return;
-    const ws = new WebSocket(`${SERVER}/control${PREVIEW ? '?preview=1' : ''}`);
+    const query = new URLSearchParams();
+    if (PREVIEW) query.set('preview', '1');
+    if (params.get('token')) query.set('token', params.get('token')!);   // a server started with --control-token
+    const ws = new WebSocket(`${SERVER}/control${query.size ? `?${query}` : ''}`);
     control = ws;
     ws.binaryType = 'arraybuffer';
-    setLive('連線中', 'wait');
+    setLive('Connecting', 'wait');
     ws.onopen = () => setLive('LIVE', 'live');
     ws.onmessage = (e) => {
         if (e.data instanceof ArrayBuffer) {
@@ -276,6 +307,6 @@ function connect() {
         }
         onEvent(JSON.parse(e.data));
     };
-    ws.onclose = () => { setLive('server 離線，重試中', 'bad'); setTimeout(connect, 2000); };
+    ws.onclose = () => { setLive('Server offline, retrying', 'bad'); setTimeout(connect, 2000); };
 }
 connect();

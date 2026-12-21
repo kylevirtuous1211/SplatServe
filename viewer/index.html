@@ -6,6 +6,14 @@
     <title>WebGPU 3D Gaussian Splat Viewer</title>
   </head>
   <body>
+    <div id="splatserve-links" class="splatserve-links">
+      Live demo <a id="demo-StreamSplat" href="./user.html?server=ws://localhost:8765">StreamSplat</a> ·
+      <a id="demo-S2Tok" href="./user.html?server=ws://localhost:8768">S2Tok</a>,
+      monitors <a id="monitor-StreamSplat" href="./monitor.html">StreamSplat</a> · <a id="monitor-S2Tok" href="./monitor.html">S2Tok</a>,
+      ssh <a href="./user.html?server=ws://localhost:8766">StreamVGGT</a> · <a href="./user.html?server=ws://localhost:8767">CUT3R</a>.
+      Do not press Start Evaluation.
+    </div>
+    <script type="module" src="./src/ssu/front-links.ts"></script>
     <div id="ui-panel-container" class="ui-panel">
       <h4 class="panel-heading">Quick Load</h4>
       <div class="ui-row">

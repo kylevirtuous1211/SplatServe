@@ -89,7 +89,7 @@ export class GpuEvaluator {
         const { u32, f32 } = this;
         u32[0] = h.count; u32[1] = h.count / 2; u32[2] = FORMAT_CODE[h.format]; u32[3] = ONLY_CODE[this.opts.only ?? 'all'];
         f32[4] = h.anchors[0]; f32[5] = h.anchors[1]; f32[6] = t; f32[7] = this.opts.depthSquash ?? DEPTH_SQUASH;
-        f32[8] = ASPECT; f32[9] = DIST; f32[10] = SH_C0; f32[11] = 0;
+        f32[8] = ASPECT; f32[9] = this.opts.zBase ?? DIST; f32[10] = SH_C0; f32[11] = 0;
         u32[12] = off('xyz'); u32[13] = off('rot'); u32[14] = off('scale'); u32[15] = off('opacity'); u32[16] = off('rgb');
         this.device.queue.writeBuffer(this.params, 0, this.paramData);
     }

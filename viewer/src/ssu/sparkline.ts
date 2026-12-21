@@ -62,7 +62,7 @@ export function sparkline(stroke: string, maxValue: number | 'auto', format: (v:
         cross.setAttribute('x1', String(cx));
         cross.setAttribute('x2', String(cx));
         cross.style.display = '';
-        tip().innerHTML = `<span class="k">${fromRight === 0 ? '最新' : `${fromRight} ${unitAgo}前`}</span>${format(values[i])}`;
+        tip().innerHTML = `<span class="k">${fromRight === 0 ? 'latest' : `${fromRight} ${unitAgo}${fromRight === 1 ? '' : 's'} ago`}</span>${format(values[i])}`;
         tip().style.display = 'block';
         tip().style.left = `${Math.min(e.clientX + 12, window.innerWidth - tip().offsetWidth - 8)}px`;
         tip().style.top = `${rect.top - tip().offsetHeight - 6}px`;

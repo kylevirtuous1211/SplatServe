@@ -8,8 +8,10 @@ or (--batch, streamsplat only) all N users served by one process that batches th
   server : streamsplat with one model for --n users on the same release schedules as user; each step takes the
            pending updates (at most one per user), oldest release first (--policy fifo) or round-robin over the
            users (--policy rr), up to --batch, and runs them as one batch. --heavy-period gives rank 0 its own period.
-  sweep  : refuse to run unless the GPU is free, optionally start a user-level MPS daemon, spawn --n users (or one
-           server), sample nvidia-smi every 0.5 s, then write summary.json into a fresh --run-dir.
+  sweep  : wait until the 1-minute load average is below $LOAD_MAX (default 8; exit 1 after $LOAD_WAIT_S, default
+           3600 s), refuse to run unless the GPU is free, optionally start a user-level MPS daemon, spawn --n users
+           (or one server), sample nvidia-smi every 0.5 s, then write summary.json (with /proc/loadavg before any
+           container, at go and at the end) into a fresh --run-dir.
 
 The sweep itself only needs the stdlib. anysplat users run on the host with ENV_PY; each streamsplat user is
 its own container from STREAMSPLAT_IMAGE (--pid=host, so nvidia-smi on the host sees the user's own PID).
@@ -486,24 +488,36 @@ def order_pending(pending, release, policy, last_served, n):
 
 class Stride:
     """G32's --policy wfq: weighted fair sharing by stride scheduling (Waldspurger and Weihl 1995; Linux CFS's
-    vruntime is the same idea). Each user has a pass; a step takes the released user with the lowest pass, and
-    serving a user advances its pass by 1 / weight, so backlogged users are served in proportion to their weights.
-    A user whose updates were all served and who releases again starts from the pass of the last update served,
-    so being idle earns no credit for a later burst."""
+    vruntime is the same idea). Each user has a pass; a step takes the released user with the lowest pass, the one
+    with the oldest release on a tie, and serving a user advances its pass by 1 / weight, so backlogged users are
+    served in proportion to their weights. A user whose updates were all served and who releases again starts from
+    the pass of the last update served, so being idle earns no credit for a later burst."""
 
     def __init__(self, weights):
         self.weights, self.passes, self.virtual, self.waiting = weights, [0.0] * len(weights), 0.0, set()
 
-    def order(self, released):
+    def order(self, released, release):
+        """released: the ranks with an update waiting; release(rank): when its oldest waiting update was released."""
         for rank in released:
             if rank not in self.waiting:
                 self.passes[rank] = max(self.passes[rank], self.virtual)
         self.waiting = set(released)
-        return sorted(released, key=lambda rank: (self.passes[rank], rank))
+        return sorted(released, key=lambda rank: (self.passes[rank], release(rank), rank))
 
     def served(self, rank):
         self.virtual = self.passes[rank]
         self.passes[rank] += 1 / self.weights[rank]
+
+
+WEIGHT_MIN, WEIGHT_MAX = 0.1, 100.0
+
+
+def weight_ok(text):
+    """A G32 weight is a number in [0.1, 100]: an inf weight never advances its user's pass, 0 cannot divide it."""
+    try:
+        return WEIGHT_MIN <= float(text) <= WEIGHT_MAX  # false for nan
+    except ValueError:
+        return False
 
 
 def user_weights(args):
@@ -601,7 +615,7 @@ def serve(args):
                     active.discard(rank)
                     emit(rank, event="rejected", join=origin[rank], rate=rate, admitted=len(admitted))
             released = [rank for rank in active if release(rank) <= now]
-            pending = (stride.order(released) if stride else order_pending(released, release, policy, last_served, args.n))[:args.batch]
+            pending = (stride.order(released, release) if stride else order_pending(released, release, policy, last_served, args.n))[:args.batch]
             if not pending:
                 if active:
                     time.sleep(max(0.0, min(release(rank) for rank in active) - time.time()))
@@ -651,20 +665,27 @@ def serve(args):
         sys.exit(3)
 
 
+RELEASE_TOL = 1e-3  # epoch seconds are 2.4e-7 apart, and each release summed from the last loses up to 1e-7 (2e-5 in 50 s)
+
+
 def serve_elastic(args):
     """G27: users join over time and the server re-plans each user's keyframe period at every join.
     --elastic: the allocator's cells for one depth model (bench/allocator.py profile); --floors: one quality floor per
     rank; user r joins at go + r * --join-every and, if admitted, is released every its current period until it
     leaves, --lifetime s after joining (0: at go + --duration). At each join bench/allocator.py elastic() admits or
     rejects the newcomer (every admitted user at its floor configuration must fit 0.89 GPU s per s), and at each join
-    and leave, unless --no-upgrade, spends the rest of the budget raising configurations; a user whose configuration
-    changes keeps its last release and takes the new period from it.
+    and leave, unless --no-upgrade, spends the rest of the budget raising configurations; the joins and leaves due at
+    one check are taken in order and only the last plan is applied, so a configuration changed and changed back within
+    a check is no change. A user whose configuration changes drops its releases already due under the old one, keeps
+    its last release (served or dropped) and takes the new period from it, but no earlier than the change, for every
+    release from then on. A release within RELEASE_TOL of its user's leave is at the leave, not before it.
     --join-jitter J (G29): user r joins at go + r * --join-every + U(0, J), seeded by --join-seed.
     --phase (G29): releases fall on the frame grid (go + m / 24 s); a newcomer, or a user whose configuration changes,
     takes its next release in the coming period at the frame bench/allocator.py place() picks, where the other users'
     releases are fewest, and keeps that phase until its configuration changes again.
     Logs: admitted/rejected/left, config (gap, period, quality, load; with --phase the next release) at every change,
-    update as serve's. Batch 1."""
+    update as serve's, drop for each release still waiting when its user leaves (at_leave) or its configuration
+    changes (at_change). Batch 1."""
     import torch
     import allocator
     cells = {(cell["model"], cell["gap"]): cell for cell in json.loads(Path(args.elastic).read_text())}
@@ -702,9 +723,22 @@ def serve_elastic(args):
         leave = [min(join[rank] + args.lifetime, end_time) if args.lifetime else end_time for rank in range(args.n)]
         events = sorted([(join[rank], 1, rank) for rank in range(args.n)]  # a leave only if it comes before the end
                         + [(leave[rank], 0, rank) for rank in range(args.n) if leave[rank] < end_time])
-        admitted, config, next_release, last_release, count = set(), {}, {}, {}, {}
+        admitted, config, next_release, last_release, count, not_before = set(), {}, {}, {}, {}, {}
+
+        def after(rank, released):  # the release that follows released, not before not_before; with --phase on the grid
+            following = released + cells[config[rank]]["period"]
+            if args.phase:
+                return t0 + max(round((following - t0) * allocator.FPS), frame_of(not_before[rank])) / allocator.FPS
+            return max(not_before[rank], following)
+
+        def drop(rank, until, **why):  # log each release before until that was never served, and move past it
+            while next_release[rank] < until:
+                emit(rank, event="drop", j=count[rank], release=next_release[rank], **why)
+                last_release[rank], count[rank] = next_release[rank], count[rank] + 1
+                next_release[rank] = after(rank, next_release[rank])
+
         while True:
-            now = time.time()
+            now, plan = time.time(), None
             while events and events[0][0] <= now:
                 _, joining, who = events.pop(0)
                 if joining:
@@ -715,28 +749,29 @@ def serve_elastic(args):
                     emit(who, event="admitted" if accepted else "rejected", join=join[who], load=load)
                 elif who in admitted:
                     admitted.discard(who)  # no release from now on; what was served stays served
+                    drop(who, leave[who] - RELEASE_TOL, at_leave=True)
                     config.pop(who, None)
                     phases.pop(who, None)
                     accepted, plan, load = allocator.elastic(cells, floors, admitted, None, upgrade=args.upgrade)
                     emit(who, event="left", at=now, load=load)
-                else:
-                    continue
-                for rank, key in sorted(plan.items()):
-                    if config.get(rank) != key:
-                        config[rank] = key
-                        if args.phase:
-                            phases.pop(rank, None)
-                            earliest = max(frame_of(now), frame_of(join[rank]),
-                                           frame_of(last_release[rank]) + 1 if rank in last_release else 0)
-                            first = allocator.place(phases, key[1], earliest, horizon)
-                            phases[rank] = (key[1], first % key[1])
-                            next_release[rank] = t0 + first / allocator.FPS
-                        elif rank in last_release:
-                            next_release[rank] = last_release[rank] + cells[key]["period"]
-                        emit(rank, event="config", at=now, gap=key[1], period=cells[key]["period"],
-                             quality=cells[key]["quality"], load=load,
-                             **({"next_release": next_release[rank]} if args.phase else {}))
-            active = [rank for rank in admitted if next_release[rank] < leave[rank]]
+            for rank, key in sorted((plan or {}).items()):  # the check's last plan against the configurations before it
+                if config.get(rank) != key:
+                    if rank in config:  # a change, not the newcomer's first configuration
+                        drop(rank, min(now + RELEASE_TOL, leave[rank] - RELEASE_TOL), at_change=True)
+                    config[rank], not_before[rank] = key, now
+                    if args.phase:
+                        phases.pop(rank, None)
+                        earliest = max(frame_of(now), frame_of(join[rank]),
+                                       frame_of(last_release[rank]) + 1 if rank in last_release else 0)
+                        first = allocator.place(phases, key[1], earliest, horizon)
+                        phases[rank] = (key[1], first % key[1])
+                        next_release[rank] = t0 + first / allocator.FPS
+                    elif rank in last_release:
+                        next_release[rank] = after(rank, last_release[rank])
+                    emit(rank, event="config", at=now, gap=key[1], period=cells[key]["period"],
+                         quality=cells[key]["quality"], load=load,
+                         **({"next_release": next_release[rank]} if args.phase else {}))
+            active = [rank for rank in admitted if next_release[rank] < leave[rank] - RELEASE_TOL]
             if not active and not events:
                 break
             due = sorted((rank for rank in active if next_release[rank] <= now), key=lambda rank: next_release[rank])
@@ -753,9 +788,7 @@ def serve_elastic(args):
                  service=end - start, batch=1, gap=config[rank][1], peak_alloc=torch.cuda.max_memory_allocated(),
                  reserved=torch.cuda.memory_reserved(), **fields)
             last_release[rank], count[rank] = released, count[rank] + 1
-            next_release[rank] = released + cells[config[rank]]["period"]
-            if args.phase:  # stay on the grid
-                next_release[rank] = t0 + round((next_release[rank] - t0) * allocator.FPS) / allocator.FPS
+            next_release[rank] = after(rank, released)
     except (torch.cuda.OutOfMemoryError, RuntimeError) as error:
         if "out of memory" not in str(error).lower():
             raise
@@ -888,6 +921,8 @@ def summarise(run, args, procs, t_go):
         users.append({"rank": rank, "pid": rows[0]["pid"] if rows else proc.pid, "rc": proc.returncode, "oom": oom,
                       "updates": len(updates), "expected": expected, "period": plan[rank][1], "rejected": rejected, "dropped": dropped,
                       **({"quality_time_mean": quality_mean, "reconfigurations": max(len(configs) - 1, 0),
+                          "dropped_at_leave": sum(bool(row.get("at_leave")) for row in rows),
+                          "dropped_at_change": sum(bool(row.get("at_change")) for row in rows),
                           "join": next((row["join"] for row in rows if row["event"] in ("admitted", "rejected")), None)}
                          if elastic else {}),
                       "age_mean": sum(ages) / len(ages) if ages else None, "age_p95": percentile(ages, .95),
@@ -950,6 +985,16 @@ def sweep(args):
     run = Path(args.run_dir).resolve()
     if run.exists():
         sys.exit(f"{run} exists; every run gets a fresh directory")
+    load_max, load_wait = float(os.environ.get("LOAD_MAX", 8)), float(os.environ.get("LOAD_WAIT_S", 3600))
+    waited = time.time()
+    while os.getloadavg()[0] >= load_max:  # G21's first attempt ran slow under other jobs' CPU load
+        if time.time() - waited > load_wait:
+            sys.exit(f"the 1-minute load average stayed at or above LOAD_MAX={load_max} for LOAD_WAIT_S={load_wait:.0f} s:"
+                     " not measuring")
+        print(f"1-minute load average {os.getloadavg()[0]:.1f}, waiting for it to fall below {load_max} "
+              f"({time.time() - waited:.0f} of {load_wait:.0f} s)", file=sys.stderr, flush=True)
+        time.sleep(10)
+    loadavg = {"pre": Path("/proc/loadavg").read_text().strip()}
     busy = smi("--query-compute-apps=pid,process_name,used_memory")
     if busy:
         sys.exit(f"GPU not free, refusing to measure:\n{busy}")
@@ -1030,6 +1075,7 @@ def sweep(args):
             time.sleep(0.2)
         t_go = time.time() + 1.0
         Path(run, "go").write_text(repr(t_go))
+        loadavg["go"] = Path("/proc/loadavg").read_text().strip()
         for proc in procs:
             proc.wait()
     finally:
@@ -1044,7 +1090,7 @@ def sweep(args):
         if args.mps:
             subprocess.run(["nvidia-cuda-mps-control"], input="quit\n", text=True, env=env)
             shutil.rmtree(pipe, ignore_errors=True)
-    summary = summarise(run, args, procs, t_go)
+    summary = {**summarise(run, args, procs, t_go), "loadavg": {**loadavg, "end": Path("/proc/loadavg").read_text().strip()}}
     (run / "summary.json").write_text(json.dumps(summary, indent=1))
     for entry in summary["users"]:
         print(f"user{entry['rank']} rc={entry['rc']} oom={entry['oom']} upd={entry['updates']}/{entry['expected']} "
@@ -1184,8 +1230,8 @@ def main():
                               and all(share.isdigit() and 1 <= int(share) <= 100 for share in args.sm_share.split(","))):
         parser.error("--sm-share needs --mps, --batch and one percentage (1-100) per server")
     if args.weights and not (args.policy == "wfq" and len(args.weights.split(",")) == args.n
-                             and all(float(weight) > 0 for weight in args.weights.split(","))):
-        parser.error("--weights needs --policy wfq and one positive weight per user")
+                             and all(weight_ok(weight) for weight in args.weights.split(","))):
+        parser.error("--weights needs --policy wfq and one weight in [0.1, 100] per user")
     if args.heavy_period and args.plan:
         parser.error("--heavy-period does not work with --plan")
     if args.heavy_period and (args.admission or args.latest_wins):

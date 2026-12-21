@@ -1,6 +1,9 @@
 """G42 and G43: S2Tok and ReCoSplat on a stream of Mip-NeRF 360 photos (experiments/stateful-recon/run_G43_whole-scene-step0.sh).
+G52 adds S2Tok in bf16 with its scene memory capped at 2000 and 1000 tokens (experiments/capacity/run_G52_s2tok-token-cap.sh).
+G61 adds the novelty gate's arms: each photo held for `hold` jittered repeats, and the gate at a multiple of TAU_OFFLINE.
   look-check <look dir>                              stage A: both .ply exist, are non-empty and finite
   check-s2tok <scene> <checks dir> <weights dir>     bug checks 2, 3 and 6 for S2Tok (its image)
+  check-gate <scene> <checks dir> <weights dir> <S-bf16 run dir>   G61's bug checks for the gate (S2Tok's image)
   check-recosplat <scene> <checks dir> <weights dir> bug checks 2-6 for ReCoSplat (its image)
   run <arm> <scene> <run dir> <weights dir>          one arm on one scene: steps.jsonl, snapshots, meta.json
   metrics <out dir> <data dir>                       scores every run with gsplat (ReCoSplat's image), metrics.json
@@ -14,6 +17,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image
 
+from novelty import SEED_B, jitter_image, novelty, seed_of, thumb_image
+
 S2TOK_WEIGHTS = "s2tok/s2tok_252.pt"
 RECO_WEIGHTS = "recosplat/recosplat.safetensors"
 SCENES = ("bicycle", "bonsai", "counter", "garden", "kitchen", "room", "stump")
@@ -24,11 +29,43 @@ EVAL_SIZE = 224
 FIT_VIEWS = 16
 PAPER_REPRO_PSNR = 18.00
 RECO_PIXELS = 224 * 224
+TAU_OFFLINE = 54.44  # G61 step 0 (outputs/capacity/G61/step0/step0.json, offline tau 54.435), fixed 2026-12-20
 ARMS = {
     "S-fp32": {"model": "s2tok", "precision": "fp32", "tf32": True, "cap": 4000},
     "S-bf16": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000},
     "S-bf16-16k": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 16000},
+    "S-bf16-2k": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 2000},
+    "S-bf16-1k": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 1000},
     "S-repro": {"model": "s2tok", "precision": "fp32", "tf32": False, "cap": 4000, "repro": True},
+    "S-bf16-freeze": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "freeze": True},
+    "P-1000-attn": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 1000, "select": "attn"},
+    "P-1000-recent": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 1000, "select": "recent"},
+    "P-1000-random-s0": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 1000,
+                         "select": "random", "seed": 0},
+    "P-1000-random-s1": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 1000,
+                         "select": "random", "seed": 1},
+    "P-500-attn": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 500, "select": "attn"},
+    "P-500-recent": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 500, "select": "recent"},
+    "P-2000-attn": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 2000, "select": "attn"},
+    "P-2000-recent": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 2000, "select": "recent"},
+    "P-1000-attn-16k": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 16000, "active": 1000,
+                        "select": "attn"},
+    "P-1000-recent-16k": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 16000, "active": 1000,
+                          "select": "recent"},
+    "P-2000-random-s0": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 2000,
+                         "select": "random", "seed": 0},
+    "P-2000-random-s1": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 2000,
+                         "select": "random", "seed": 1},
+    "P-1000-random-16k-s0": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 16000, "active": 1000,
+                             "select": "random", "seed": 0},
+    "P-1000-random-16k-s1": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 16000, "active": 1000,
+                             "select": "random", "seed": 1},
+    "P-1000-rr": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 1000, "select": "rr"},
+    "P-1000-stride": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 1000, "select": "stride"},
+    "S-bf16-h3": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "hold": 3},
+    "S-bf16-h3-gate": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "hold": 3, "gate": 1},
+    "S-bf16-gate4": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "gate": 4},
+    "S-bf16-gate0": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "gate": 0},
     "R8": {"model": "recosplat", "chunk": 8},
     "R4": {"model": "recosplat", "chunk": 4},
 }
@@ -169,6 +206,22 @@ def s2tok_frames(files, order, repro):
     return [torch.from_numpy(load_rgb(files[index], prepare)).permute(2, 0, 1).contiguous().cuda() for index in order]
 
 
+def held_images(files, order, hold, jitter=True):
+    """Per fed photo, its 252x252 square and then `hold` repeats of it as a phone held still sends them: jittered after
+    the square crop, seeded by the photo's position and the copy as the live client seeds its copies, or identical."""
+    stream = []
+    for position, index in enumerate(order):
+        photo = square(Image.open(files[index]).convert("RGB"), 252)
+        stream.append([photo] + [jitter_image(photo, seed_of(SEED_B, position, copy)) if jitter else photo
+                                 for copy in range(1, hold + 1)])
+    return stream
+
+
+def cuda_frame(image):
+    import torch
+    return torch.from_numpy(np.asarray(image, dtype=np.float32) / 255).permute(2, 0, 1).contiguous().cuda()
+
+
 def scene_state_bytes(memory):
     return tensor_bytes(memory.tokens, memory.colors, memory.positions, memory.lam_top, memory.lam_bot)
 
@@ -184,45 +237,119 @@ def check_s2tok_output(out, memory):
         fail("S2Tok: an opacity outside [0, 1]")
 
 
+class FreezeStep:
+    """S-bf16-freeze (G55): once the memory holds max_scene_tokens no patch can enter it, so the frame is not run and
+    the scene stays as the last update left it (the server's --park, G58)."""
+
+    def __init__(self, model, precision):
+        self.model, self.precision, self.out, self.last_active = model, precision, None, None
+
+    def __call__(self, frame, memory):
+        if self.out is not None and memory.num_tokens >= self.model.config.max_scene_tokens:
+            self.last_active = 0
+            return self.out, memory
+        self.out, memory = self.model.step(frame, memory, precision=self.precision)
+        self.last_active = None
+        return self.out, memory
+
+
+class GateStep:
+    """G61's novelty gate (the live server's --novelty): model.step runs on a frame only when its thumbnail differs from
+    that of the last frame that ran the model by at least tau (bench/novelty.py); otherwise the scene stays as that
+    frame left it."""
+
+    def __init__(self, model, precision, tau):
+        self.model, self.precision, self.tau = model, precision, tau
+        self.out = self.ran = self.last_active = self.last_novelty = None
+
+    def __call__(self, frame, memory, thumb):
+        self.last_novelty = None if self.ran is None else novelty(thumb, self.ran)
+        if self.last_novelty is not None and self.last_novelty < self.tau:
+            self.last_active = 0
+            return self.out, memory
+        self.out, memory = self.model.step(frame, memory, precision=self.precision)
+        self.ran, self.last_active = thumb, None
+        return self.out, memory
+
+
+def gate_tau(arm):
+    """The arm's novelty threshold, its multiple of TAU_OFFLINE; None for an arm without the gate."""
+    if "gate" not in ARMS[arm]:
+        return None
+    if TAU_OFFLINE is None:
+        sys.exit(f"{arm}: TAU_OFFLINE is not set yet (G61's step 0 sets it)")
+    return ARMS[arm]["gate"] * TAU_OFFLINE
+
+
+def make_stepper(model, arm, precision):
+    """model.step for the S arms; the partial update (bench/s2tok_partial.py, imported here because the scoring image
+    has no s2tok), FreezeStep or GateStep for the arms that ask for them."""
+    spec = ARMS[arm]
+    if spec.get("active"):
+        from s2tok_partial import PartialStep
+        return PartialStep(model, spec["active"], spec["select"], precision, spec.get("seed", 0))
+    if spec.get("freeze"):
+        return FreezeStep(model, precision)
+    if "gate" in spec:
+        return GateStep(model, precision, gate_tau(arm))
+    return lambda frame, memory: model.step(frame, memory, precision=precision)
+
+
 def run_s2tok(arm, scene, run, weights):
+    """One arm on one scene. The plan, the snapshots and their names count fed photos; with `hold` each photo is fed
+    1 + hold times and its snapshot is the scene after its last copy."""
     import torch
+    spec, tau = ARMS[arm], gate_tau(arm)
     model = s2tok_model(weights, arm)
     files, order, _ = stream_plan(arm, scene)
-    frames = s2tok_frames(files, order, ARMS[arm].get("repro", False))
-    precision = ARMS[arm]["precision"]
+    if "hold" in spec or "gate" in spec:
+        stream = [[(cuda_frame(image), thumb_image(image)) for image in copies]
+                  for copies in held_images(files, order, spec.get("hold", 0))]
+    else:
+        stream = [[(frame, None)] for frame in s2tok_frames(files, order, spec.get("repro", False))]
+    precision = spec["precision"]
     keep = set(snapshot_counts(arm, scene))
     with torch.no_grad():
         memory = model.init_memory()
-        for frame in frames[:WARMUP_FRAMES]:
-            _, memory = model.step(frame, memory, precision=precision)
+        for copies in stream[:WARMUP_FRAMES]:
+            _, memory = model.step(copies[0][0], memory, precision=precision)
         del memory
         torch.cuda.synchronize()
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats()
         memory, rows = model.init_memory(), []
+        stepper = make_stepper(model, arm, precision)
+        gated = isinstance(stepper, GateStep)
         (run / "snapshots").mkdir(parents=True, exist_ok=True)
-        for count, frame in enumerate(frames, 1):
-            torch.cuda.synchronize()
-            began = time.perf_counter()
-            out, memory = model.step(frame, memory, precision=precision)
-            torch.cuda.synchronize()
-            took = time.perf_counter() - began
-            check_s2tok_output(out, memory)
-            rows.append({"n": count, "t_ms": took * 1e3, "tokens": memory.num_tokens, "gaussians": len(out.gaussians),
-                         "admitted": int(out.admitted.numel()), "log_scale": float(out.log_scale),
-                         "state_bytes": scene_state_bytes(memory), "allocated": torch.cuda.memory_allocated()})
-            if count in keep:
+        for photo, copies in enumerate(stream, 1):
+            for copy, (frame, thumb) in enumerate(copies):
+                torch.cuda.synchronize()
+                began = time.perf_counter()
+                out, memory = stepper(frame, memory, thumb) if gated else stepper(frame, memory)
+                torch.cuda.synchronize()
+                took = time.perf_counter() - began
+                check_s2tok_output(out, memory)
+                skipped = gated and stepper.last_active == 0
+                rows.append({"n": len(rows) + 1, "photo": photo, "copy": copy, "t_ms": took * 1e3,
+                             "tokens": memory.num_tokens, "gaussians": len(out.gaussians),
+                             "admitted": 0 if skipped else int(out.admitted.numel()), "log_scale": float(out.log_scale),
+                             "state_bytes": scene_state_bytes(memory), "allocated": torch.cuda.memory_allocated(),
+                             "active": getattr(stepper, "last_active", None),
+                             "novelty": getattr(stepper, "last_novelty", None)})
+            if photo in keep:
                 gaussians = out.gaussians
-                np.savez(run / "snapshots" / f"n{count:04d}.npz",
+                np.savez(run / "snapshots" / f"n{photo:04d}.npz",
                          **{name: getattr(gaussians, name).float().cpu().numpy()
                             for name in ("means", "quats", "scales", "opacities", "sh")})
         out.gaussians.save_ply(run / "scene.ply")
     (run / "steps.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows))
     update_meta(run, arm=arm, scene=scene.name, model="s2tok", order=order, snapshots=sorted(keep),
+                hold=spec.get("hold", 0), novelty_tau=tau,
                 peak_allocated=torch.cuda.max_memory_allocated(), peak_reserved=torch.cuda.max_memory_reserved(),
                 total_memory=torch.cuda.get_device_properties(0).total_memory, torch=torch.__version__,
                 max_scene_tokens=model.config.max_scene_tokens, precision=precision,
-                tf32=torch.backends.cuda.matmul.allow_tf32)
+                tf32=torch.backends.cuda.matmul.allow_tf32,
+                ever_active=int(stepper.ever_active.sum()) if getattr(stepper, "ever_active", None) is not None else None)
 
 
 def check_s2tok(scene, checks, weights):
@@ -253,6 +380,115 @@ def check_s2tok(scene, checks, weights):
             fail(f"S2Tok's .ply does not read back as written: {gaps}")
     write_json(checks / "check_s2tok.json", report)
     print("CHECKS_OK", json.dumps(report))
+
+
+def check_partial(scene, checks, weights):
+    """G55's bug checks, in one process on the scene's first 40 fed frames (252x252, bf16):
+    with k >= M the partial update equals model.step bit for bit at every step (memory and Gaussians); with k = 400 < M
+    and each selector, the frozen rows keep their tokens, colours and 32 Gaussians from the step before, the active
+    rows change, at most k rows are active, the score covers every token and the memory stays within its cap; and a
+    PartialStep rebuilt every step from the one before's dump() (as the live server does) picks the same active rows
+    and writes the same memory as one kept across the steps."""
+    import torch
+    from s2tok_partial import FIELDS, PartialStep
+    files, _, fed = scene_split(scene)
+    frames = s2tok_frames(files, fed[:40], False)
+    model = s2tok_model(weights, "S-bf16")
+    G, k, report = model.config.gaussians_per_token, 400, {}
+    with torch.no_grad():
+        ref, mine, whole = model.init_memory(), model.init_memory(), PartialStep(model, 10 ** 9, "attn", "bf16")
+        for n, frame in enumerate(frames, 1):
+            ref_out, ref = model.step(frame, ref, precision="bf16")
+            out, mine = whole(frame, mine)
+            if not (all(torch.equal(getattr(ref, f), getattr(mine, f)) for f in ("tokens", "colors", "positions"))
+                    and all(torch.equal(getattr(ref_out.gaussians, f), getattr(out.gaussians, f)) for f in FIELDS)):
+                fail(f"k >= M: step {n} differs from model.step")
+        report["k_ge_M"] = {"steps_equal": len(frames), "tokens": ref.num_tokens}
+        for select in ("attn", "recent", "random", "rr", "stride"):
+            step, memory, checked = PartialStep(model, k, select, "bf16"), model.init_memory(), 0
+            twin_memory, cache = model.init_memory(), None
+            for n, frame in enumerate(frames, 1):
+                M = memory.num_tokens
+                tokens, colors = memory.tokens.clone(), memory.colors.clone()
+                before = {f: v.clone() for f, v in step.gaussians.items()} if step.gaussians else None
+                out, memory = step(frame, memory)
+                twin = PartialStep(model, k, select, "bf16")
+                twin.load(cache)
+                _, twin_memory = twin(frame, twin_memory)
+                cache = twin.dump()
+                if (step.active is None) != (twin.active is None) or (
+                        step.active is not None and not torch.equal(step.active, twin.active)) or not torch.equal(
+                        memory.tokens, twin_memory.tokens):
+                    fail(f"{select} step {n}: rebuilt from dump() it picks other rows or writes another memory")
+                check_s2tok_output(out, memory)
+                if memory.num_tokens > model.config.max_scene_tokens:
+                    fail(f"{select}: {memory.num_tokens} tokens over the cap")
+                if n == 1:
+                    continue
+                if step.score.numel() != memory.num_tokens or step.last_active > k:
+                    fail(f"{select} step {n}: score over {step.score.numel()} of {memory.num_tokens} tokens, "
+                         f"{step.last_active} active")
+                if M <= k:
+                    continue
+                frozen = torch.ones(M, dtype=torch.bool, device=tokens.device)
+                frozen[step.active] = False
+                if not (torch.equal(memory.tokens[:M][frozen], tokens[frozen])
+                        and torch.equal(memory.colors[:M][frozen], colors[frozen])):
+                    fail(f"{select} step {n}: a frozen token changed")
+                for f in FIELDS:
+                    now = getattr(out.gaussians, f)[: M * G].reshape(M, G, *before[f].shape[1:])
+                    if not torch.equal(now[frozen], before[f].reshape(M, G, *before[f].shape[1:])[frozen]):
+                        fail(f"{select} step {n}: a frozen token's Gaussians ({f}) changed")
+                if torch.equal(memory.tokens[:M][~frozen], tokens[~frozen]):
+                    fail(f"{select} step {n}: no active token changed")
+                checked += 1
+            if not checked:
+                fail(f"{select}: the memory never grew past k = {k}")
+            report[select] = {"frozen_steps_checked": checked, "tokens": memory.num_tokens,
+                              "ever_active": int(step.ever_active.sum()), "rebuilt_steps_equal": len(frames)}
+    write_json(checks / "check_partial.json", report)
+    print("CHECKS_OK", json.dumps(report))
+
+
+def snapshots_differ(a, b):
+    """The snapshot names of two runs that are not the same bit for bit, or that one of them lacks."""
+    def arrays(path):
+        return {k: (v.dtype, v.shape, v.tobytes()) for k, v in np.load(path).items()} if path.exists() else None
+    names = {path.name for run in (a, b) for path in (run / "snapshots").glob("n*.npz")}
+    return sorted(name for name in names if arrays(a / "snapshots" / name) != arrays(b / "snapshots" / name))
+
+
+def check_gate(scene, checks, weights, reference):
+    """G61's bug checks, after S-bf16 has run on the scene into `reference`: S-bf16-gate0 (tau 0, through the gate's own
+    frames and thumbnails) skips no step and keeps the same snapshots as S-bf16 bit for bit; and at the arms' tau, repeats
+    identical to their photo (hold 3, no jitter) on the scene's first 40 fed photos are all skipped at novelty 0."""
+    import torch
+    run = checks / "S-bf16-gate0"
+    run.mkdir(parents=True, exist_ok=True)
+    run_s2tok("S-bf16-gate0", scene, run, weights)
+    if any(row["active"] == 0 for row in steps_of(run)):
+        fail("S-bf16-gate0 skipped a step at tau 0")
+    differ = snapshots_differ(reference, run)
+    if differ or not any((run / "snapshots").iterdir()):
+        fail(f"S-bf16-gate0 and S-bf16 differ at {differ or 'no snapshot'}")
+    torch.cuda.empty_cache()
+    files, _, fed = scene_split(scene)
+    model = s2tok_model(weights, "S-bf16")
+    tau, originals = gate_tau("S-bf16-h3-gate"), 0
+    step, memory = GateStep(model, "bf16", tau), model.init_memory()
+    with torch.no_grad():
+        for position, copies in enumerate(held_images(files, fed[:40], 3, jitter=False)):
+            frame = cuda_frame(copies[0])
+            for copy, image in enumerate(copies):
+                out, memory = step(frame, memory, thumb_image(image))
+                check_s2tok_output(out, memory)
+                if copy and (step.last_active != 0 or step.last_novelty != 0):
+                    fail(f"photo {position}: an identical repeat ran the model (novelty {step.last_novelty})")
+                originals += copy == 0 and step.last_active == 0
+    report = {"gate0_snapshots_equal": len(list((run / "snapshots").iterdir())), "tau": tau,
+              "identical_repeats_skipped": 40 * 3, "originals_skipped_of_40": originals}
+    write_json(checks / "check_gate.json", report)
+    print("GATE_CHECKS_OK", json.dumps(report))
 
 
 class ChunkTimer:
@@ -799,6 +1035,10 @@ def main():
         look_check(Path(arguments[0]))
     elif command == "check-s2tok":
         check_s2tok(Path(arguments[0]), Path(arguments[1]), Path(arguments[2]))
+    elif command == "check-partial":
+        check_partial(Path(arguments[0]), Path(arguments[1]), Path(arguments[2]))
+    elif command == "check-gate":
+        check_gate(*(Path(argument) for argument in arguments[:4]))
     elif command == "check-recosplat":
         check_recosplat(Path(arguments[0]), Path(arguments[1]), Path(arguments[2]))
     elif command == "run":
