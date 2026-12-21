@@ -168,3 +168,21 @@ svg.spark { width: 100%; height: 26px; display: block; overflow: visible; cursor
 .chip.wait .dot { background: #d99a1e; }
 .media video, .media canvas { width: 100%; height: 100%; object-fit: cover; display: block; }
 .media [hidden] { display: none; }
+
+/* The scan game (user.html, G50): the Game toggle, its meter, and the wave over the whole page */
+#game[aria-pressed="true"] { box-shadow: var(--pressed); color: var(--series-4); }
+#scan-meter { width: 110px; vertical-align: middle; accent-color: var(--series-4); }
+#wave { position: fixed; inset: 0; z-index: 20; pointer-events: none; display: grid; place-items: center; overflow: hidden; }
+#wave[hidden] { display: none; }
+#wave::before {
+  content: ""; position: absolute; width: 40vmax; height: 40vmax; border-radius: 50%;
+  background: radial-gradient(circle, rgba(106, 79, 201, 0) 34%, rgba(106, 79, 201, 0.85) 58%, rgba(106, 79, 201, 0) 72%);
+  animation: wave-ring 2.4s ease-out forwards;
+}
+#wave span {
+  position: relative; color: #fff; font-size: clamp(1.6rem, 6vw, 3rem); font-weight: 800; letter-spacing: 0.08em;
+  text-shadow: 0 0 10px var(--series-4), 0 0 26px var(--series-4); animation: wave-text 2.4s ease-out forwards;
+}
+@keyframes wave-ring { from { transform: scale(0.1); opacity: 1; } to { transform: scale(4); opacity: 0; } }
+@keyframes wave-text { 0% { opacity: 0; transform: scale(0.8); } 20% { opacity: 1; transform: scale(1); } 80% { opacity: 1; } 100% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { #wave::before { animation: none; opacity: 0; } }

@@ -132,6 +132,9 @@ bash bench/live.sh --model s2tok --static viewer/dist   # 127.0.0.1:8768, the s2
 - The admission charges every user the cost of an empty scene, so 10 users joining at once are all admitted and all miss the SLO (G46, `experiments/capacity/run_G46_s2tok-admission.sh`).
   Keep a demo at 5 phones.
 - SplatVisor keeps each full scene through suspend and migration; hibernation takes about 4.2 s and wake 1.7 s for the 10.8 GiB process (G47, `experiments/visor/run_G47_s2tok-visor.sh`).
+- The scan game (opt-in: the Game toggle before Connect, or `user.html?game=1`): the meter is the scene memory's fill, `tokens / max_tokens` from each update's header, and a purple wave plays once, until Clear, when the memory is full or at least half full with under 2% added over the last 10 shown updates.
+  It reads "S2Tok finds nothing new in what you showed it", not "you scanned the whole room": standing still, the meter moved by at most 1.7 points; on a forward drive it stalled at 24% and never fired (G50, `experiments/coverage-game/run_G50_scan-game.sh`).
+  A camera-based version, crediting cells seen from two directions, was not built: the camera direction recovered from S2Tok's own Gaussians was 13 degrees off (median) on stump, and the extra decode cost 42-45 ms per update (G49, `experiments/coverage-game/run_G49_coverage-game.sh`).
 - `probes/live_client.py --video <photo folder> --frames 0 --bounce` sends a folder of photos, as the capacity runners do; `probes/live_client_check.py` checks its frame choice on the CPU.
 - `probes/static_ssu_write.py` writes static updates from S2Tok scene snapshots, so the viewer can be tested without the server.
 

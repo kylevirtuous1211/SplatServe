@@ -186,6 +186,7 @@ class S2TokEngine:
             memory = self.model.init_memory() if state is None else self.memory(**state)
             out, memory = self.model.step(frame.cuda().float().div_(255), memory, precision="bf16")
             result = static_scene(out.gaussians, self.capacity)
+            result["_header"].update(tokens=memory.num_tokens, max_tokens=self.model.config.max_scene_tokens)
             torch.cuda.synchronize()
         return {field.name: getattr(memory, field.name) for field in dataclasses.fields(memory)}, result
 
