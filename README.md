@@ -1,28 +1,98 @@
-# Multi-user live feed-forward 3DGS on one GPU
+# SplatServe: live feed-forward 3D Gaussian Splatting for many users on one GPU
+
+![Six browser sessions on one GPU, each rebuilding its own scene](docs/media/hero_six_sessions.gif)
+
+*A demo recording, not a measurement: six headless Chrome pages on the server machine, sharing its RTX 6000 Ada, each send one photo per second of their own Mip-NeRF 360 scene over loopback and draw the scene S2Tok sends back.*
+*S2Tok runs its full update here; the table's 5 users is the count with every memory full (G48), and four of these six scenes never filled the memory in G45b.*
+
+![The user page](docs/media/user_page.png)
+
+*The user page uploads one keyframe per second and draws the returned Gaussians in the browser with WebGPU.*
+
+Demo video (VIDEO_LENGTH): VIDEO_URL
 
 Many users stream live video to one server.
-One GPU runs the same feed-forward 3D Gaussian Splatting (3DGS) model, [StreamSplat](https://github.com/DSL-Lab/StreamSplat), to reconstruct each user's scene.
+One GPU runs a feed-forward 3D Gaussian Splatting (3DGS) model for every user, rebuilds each user's scene from its keyframes and streams it back to that user's browser.
 To our knowledge, no published system serves many users of a feed-forward 3DGS model from one GPU.
-This project builds a framework for that setting and asks which methods serve more users, lower each user's latency and keep the reconstruction quality.
-The progress report is [docs/reports/progress_2026-11/main.pdf](docs/reports/progress_2026-11/main.pdf) (5 pages).
+The service-level objective (SLO): every user sends one keyframe per second and gets a result for every keyframe, with a p95 latency within 1 s.
+Unless noted, every number comes from an NVIDIA RTX 6000 Ada.
+The StreamSplat capacities of G6-G33 were measured under driver 595.91.07; after that card moved to 595.112.07 the same code runs about 14% slower, and G15's 10 and G16's 14 users no longer pass (G36).
+G34, G39 and G40 ran on a second RTX 6000 Ada, still under 595.91.07.
+SplatServe runs four models: StreamSplat and S2Tok, which output 3D Gaussians, and StreamVGGT and CUT3R, point-map models whose depth the server draws as Gaussians.
 
-## Findings so far
+## The story in five steps
 
-One NVIDIA RTX 6000 Ada; every user sends one keyframe per second, and every user's p95 latency must stay within 1 s.
+### 1. The starting point: 4 users
 
-| Goal | Result |
-|---|---|
-| More users | Time-slicing and MPS added no users to the released code. Less work per update raised capacity from 4 to 10 to 14 users. |
-| Lower latency | At capacity, the worst user's p95 latency fell from 0.21 s to 0.07-0.09 s. |
-| Keep quality | The two bf16 changes cost 0.19 dB of keyframe PSNR on DAVIS 2017 val. |
+We started from [StreamSplat](https://github.com/DSL-Lab/StreamSplat), which reconstructs the latest keyframe pair of a video in one forward pass.
+Its released inference code, one container per user, serves 4 users at one keyframe per second under time-slicing and 4 under MPS, and compute, not memory, is the limit (G6); one serial server process serves the same 4 (G15).
 
-Memory is not the limit: 14 users use 4,884 MiB, about 10% of the card.
+### 2. Less compute per update: 4 to 20 users
 
-## Read first
+Because the GPU is busy computing, the classic ways to share it add no users: time-slicing and MPS (G6), batching users' updates in one server (G9), and more server processes (G26).
+Less work per update does.
+A per-user feature cache, bf16 and CUDA graphs serve 10 users (G15); bf16 depth serves 14 (G16), and 15 passed in one of G16's two repeats and in both of G20's runs without streaming.
+Page-locked input frames let q8 streaming serve 15, as many as not streaming (G20, G22), and, without streaming, a smaller depth model serves 23 (G23).
+That model, ViT-S, keeps the mean DAVIS PSNR, but 6.8% of the novel-frame windows lose more than 0.5 dB (G23).
+On the live server, with headless WebSocket clients uploading JPEGs over loopback, one GPU serves 20 users (G34).
+Isolation: each model runs in its own server process and container; the users of one model share that process, kept apart in GPU time by the scheduling and admission of step 3, and a crash of that process disconnects them all, which step 3's failover covers.
+More processes would not pay: splitting the server into 2 or 3 processes, each in its own container, serves the same 15 users for 4.5-4.6 GiB more per process (G26).
+Containers do not isolate GPU time either: next to StreamVGGT in another container, both updating back to back, StreamSplat's update runs 1.48x slower under time-slicing and 1.73-1.74x under MPS, and a 25% SM cap on StreamVGGT brings it only to 1.41x (G41).
 
-1. The report PDF: the question, the setup and the four results in 5 pages.
-2. `experiments/capacity/run_G16_streamsplat-depth-bf16.sh`: the final experiment; its header holds the predictions, written before the run.
-3. `bench/capacity.py`: the harness that runs N users and checks the latency SLO.
+### 3. SplatVisor: each session managed like a VM
+
+SplatVisor is the server's session manager: it schedules, admits, suspends, moves and recovers each user's session the way a hypervisor manages VMs.
+Round-robin: when one user sends 10 keyframes per second and the server serves the oldest update first, all 10 other users miss the SLO; served in turn, all 10 stay within 0.14 s p95 (G21).
+Latest-wins and admission: each user gets only its newest keyframe, and a new user is admitted only while the users fit in 0.89 of the measured update rate, the boundary G16 found and G19 uses; with neither, 24 users reach a worst p95 of 22.1-22.7 s (G19).
+Lifecycle: a session suspends in at most 47 ms and migrates between two servers in 58-128 ms with no keyframe lost, and the whole server leaves the GPU in 1.0-1.1 s (G39).
+A preempted batch job gets the GPU only while nobody is served, and the users' p95 stays at 60 ms against 58 ms without it (G39, G40), but a joining user's first result then takes 3.07 s instead of 1.65 s (G40).
+S2Tok sessions keep their whole scene through suspend and migration (G47); two S2Tok servers on one GPU slow each other to about 320 ms per update, so moves succeeded only with one user per server and all 20 were refused at two users each (G47).
+Failover: when the server process dies, a warm standby brings every user's next update back in 0.9-1.7 s, against 12.6-13.4 s with a cold restart, for 5 simulated users (G44).
+On the live server, where the users must reconnect, it takes 1.7-2.6 s against 12.2-13.1 s (G45); both ran on an RTX 5080.
+
+### 4. The novelty gate: skip the model when nothing changed
+
+When a user holds the phone still, the next keyframe shows nothing new.
+The gate reads only the upload: `novelty = max over the 32x18 cells of |T_now - T_last|`, where `T_now` is the grey thumbnail of the upload and `T_last` that of the user's last frame that ran the model.
+Below tau = 39.6 grey levels, fixed in G61's step 0, the server skips the model and sends the last result again.
+With every other upload a jittered repeat of the one before (a simulated held phone), it lets three models serve up to 2x their capacity, where every control run without it fails: 30 StreamSplat users and 20 S2Tok users with the partial update (G61), and 22 StreamVGGT users (G63).
+On CUT3R it fails at 2x, 48 users: after the first minute nothing is gated, probably because once the queue drops a keyframe every upload the server reaches is a new photo, an explanation not yet tested (G64).
+
+### 5. S2Tok: the whole scene, and the partial update
+
+StreamSplat shows only its latest keyframe pair; [S2Tok](https://github.com/Applied-Intuition-Open-Source/S2Tok) keeps one token memory per user and rebuilds the user's whole scene.
+As the memory grows toward its cap of 4000 tokens, an update slows from 64 ms to 157 ms (G45b, G59), so one GPU serves 5 users with full memories (G48).
+The partial update runs only 1000 scene tokens, picked at random, through the model each keyframe: an update takes 71 ms and one GPU serves at least 13 users with full memories on stump, the top of the grid that was run (G56).
+Offline at 252x252, its median quality over 7 Mip-NeRF 360 scenes is unchanged, +0.08 dB of Final PSNR against updating every scene token (worst -0.68 dB, bonsai; G55).
+How the 1000 are picked matters: they lose a median 0.30 dB when picked by attention, 1.95 dB in round robin and 2.07 dB when the newest are picked (G55, G60); why random wins is still open (G66).
+
+## Four models on one GPU
+
+| Model | Per-user state and size | Users at one keyframe per second | LOG |
+|---|---|---|---|
+| StreamSplat | the previous keyframe's cached features, 25.5 MB | 20 (G34, earlier driver) | G39, G34 |
+| CUT3R | fixed recurrent state, 3.9 MB | 24 | G64 |
+| StreamVGGT | KV cache trimmed to 10 frames (frame 0 and the latest 9), 771 MB | 11 | G63 |
+| S2Tok | whole-scene token memory, up to 4000 tokens, 26.7 MB when full | 5, or at least 13 with the partial update | G47, G48, G56 |
+
+## Run the demo
+
+After `./reproduce.sh setup` and `./reproduce.sh build`, fetch S2Tok and build its live image and the viewer, then start the two servers, each in its own terminal:
+
+```bash
+bash experiments/stateful-recon/run_G43_whole-scene-step0.sh setup                  # S2Tok's and ReCoSplat's clones and weights
+docker build -t s2tok-live:96e8f58 -f docker/s2tok-live/Dockerfile docker/s2tok-live
+(cd viewer && npm ci && npm run build)
+bash bench/live.sh --static viewer/dist --log outputs/live/events.jsonl   # StreamSplat, 127.0.0.1:8765
+# S2Tok below runs the full update: at most 5 users (G48); add --service-floor 0.157 so admission refuses the sixth (G51)
+bash bench/live.sh --model s2tok --static viewer/dist                     # S2Tok, 127.0.0.1:8768
+```
+
+Then open http://localhost:8765/user.html; from a laptop, forward both ports first (`ssh -N -L 8765:127.0.0.1:8765 -L 8768:127.0.0.1:8768 <server>`).
+[Live server](#live-server) below has the other models, SplatVisor's commands and the checks.
+
+Every measured number above names its [LOG.md](LOG.md) entry; the GIF and the screenshot are demo recordings, not measurements.
+The runners are under `experiments/`, and those not at the tip are at the tag `full-2026-11-25`.
 
 ## Repository map
 
@@ -267,7 +337,7 @@ node ssu/fake-server.mjs --capacity 4 --sim-users 3     # ws://localhost:8765, t
 
 ## Third-party code, models and data
 
-`./reproduce.sh setup` downloads these; none are in this repository.
+`./reproduce.sh setup` downloads these unless a row says otherwise; none are in this repository.
 
 The browser renderer [WebSplatter](https://github.com/websplatter/WebSplatter) is the exception: it is in `viewer/` under its MIT license (`viewer/LICENSE`).
 
@@ -282,6 +352,8 @@ The browser renderer [WebSplatter](https://github.com/websplatter/WebSplatter) i
 | [DAVIS 2017](https://davischallenge.org/davis2017/code.html) trainval 480p | CC BY-NC 4.0 |
 | [StreamVGGT](https://github.com/wzzheng/StreamVGGT) code and [weights](https://huggingface.co/lch01/StreamVGGT) | CC BY-NC-SA 4.0 |
 | [TTT3R](https://github.com/Inception3D/TTT3R) code and the [CUT3R](https://github.com/CUT3R/CUT3R) weights; the recon image's compiled curope kernel derives from them | CC BY-NC-SA 4.0 |
+| [S2Tok](https://github.com/Applied-Intuition-Open-Source/S2Tok) code and [weights](https://huggingface.co/AppliedIntuitionResearch/S2Tok), downloaded by `run_G43_whole-scene-step0.sh setup` | CC BY-NC 4.0 |
+| [Mip-NeRF 360](https://jonbarron.info/mipnerf360/) scenes (Barron et al., CVPR 2022), used by the S2Tok runs and the demo; not scripted | none stated on its page; this README shows small renderings of our reconstructions and, in the user-page screenshot, one downscaled input photo of garden |
 
 ## License
 
