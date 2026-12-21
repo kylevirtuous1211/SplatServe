@@ -32,6 +32,30 @@ ARMS = {
     "S-bf16-2k": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 2000},
     "S-bf16-1k": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 1000},
     "S-repro": {"model": "s2tok", "precision": "fp32", "tf32": False, "cap": 4000, "repro": True},
+    "S-bf16-freeze": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "freeze": True},
+    "P-1000-attn": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 1000, "select": "attn"},
+    "P-1000-recent": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 1000, "select": "recent"},
+    "P-1000-random-s0": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 1000,
+                         "select": "random", "seed": 0},
+    "P-1000-random-s1": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 1000,
+                         "select": "random", "seed": 1},
+    "P-500-attn": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 500, "select": "attn"},
+    "P-500-recent": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 500, "select": "recent"},
+    "P-2000-attn": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 2000, "select": "attn"},
+    "P-2000-recent": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 2000, "select": "recent"},
+    "P-1000-attn-16k": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 16000, "active": 1000,
+                        "select": "attn"},
+    "P-1000-recent-16k": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 16000, "active": 1000,
+                          "select": "recent"},
+    "P-2000-random-s0": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 2000,
+                         "select": "random", "seed": 0},
+    "P-2000-random-s1": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 2000,
+                         "select": "random", "seed": 1},
+    "P-1000-random-16k-s0": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 16000, "active": 1000,
+                             "select": "random", "seed": 0},
+    "P-1000-random-16k-s1": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 16000, "active": 1000,
+                             "select": "random", "seed": 1},
+    "P-1000-rr": {"model": "s2tok", "precision": "bf16", "tf32": True, "cap": 4000, "active": 1000, "select": "rr"},
     "R8": {"model": "recosplat", "chunk": 8},
     "R4": {"model": "recosplat", "chunk": 4},
 }
@@ -187,6 +211,34 @@ def check_s2tok_output(out, memory):
         fail("S2Tok: an opacity outside [0, 1]")
 
 
+class FreezeStep:
+    """S-bf16-freeze (G55): once the memory holds max_scene_tokens no patch can enter it, so the frame is not run and
+    the scene stays as the last update left it (the server's --park, G58)."""
+
+    def __init__(self, model, precision):
+        self.model, self.precision, self.out, self.last_active = model, precision, None, None
+
+    def __call__(self, frame, memory):
+        if self.out is not None and memory.num_tokens >= self.model.config.max_scene_tokens:
+            self.last_active = 0
+            return self.out, memory
+        self.out, memory = self.model.step(frame, memory, precision=self.precision)
+        self.last_active = None
+        return self.out, memory
+
+
+def make_stepper(model, arm, precision):
+    """model.step for the S arms; the partial update (bench/s2tok_partial.py, imported here because the scoring image
+    has no s2tok) or FreezeStep for the arms that ask for them."""
+    spec = ARMS[arm]
+    if spec.get("active"):
+        from s2tok_partial import PartialStep
+        return PartialStep(model, spec["active"], spec["select"], precision, spec.get("seed", 0))
+    if spec.get("freeze"):
+        return FreezeStep(model, precision)
+    return lambda frame, memory: model.step(frame, memory, precision=precision)
+
+
 def run_s2tok(arm, scene, run, weights):
     import torch
     model = s2tok_model(weights, arm)
@@ -203,17 +255,19 @@ def run_s2tok(arm, scene, run, weights):
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats()
         memory, rows = model.init_memory(), []
+        stepper = make_stepper(model, arm, precision)
         (run / "snapshots").mkdir(parents=True, exist_ok=True)
         for count, frame in enumerate(frames, 1):
             torch.cuda.synchronize()
             began = time.perf_counter()
-            out, memory = model.step(frame, memory, precision=precision)
+            out, memory = stepper(frame, memory)
             torch.cuda.synchronize()
             took = time.perf_counter() - began
             check_s2tok_output(out, memory)
             rows.append({"n": count, "t_ms": took * 1e3, "tokens": memory.num_tokens, "gaussians": len(out.gaussians),
                          "admitted": int(out.admitted.numel()), "log_scale": float(out.log_scale),
-                         "state_bytes": scene_state_bytes(memory), "allocated": torch.cuda.memory_allocated()})
+                         "state_bytes": scene_state_bytes(memory), "allocated": torch.cuda.memory_allocated(),
+                         "active": getattr(stepper, "last_active", None)})
             if count in keep:
                 gaussians = out.gaussians
                 np.savez(run / "snapshots" / f"n{count:04d}.npz",
@@ -225,7 +279,8 @@ def run_s2tok(arm, scene, run, weights):
                 peak_allocated=torch.cuda.max_memory_allocated(), peak_reserved=torch.cuda.max_memory_reserved(),
                 total_memory=torch.cuda.get_device_properties(0).total_memory, torch=torch.__version__,
                 max_scene_tokens=model.config.max_scene_tokens, precision=precision,
-                tf32=torch.backends.cuda.matmul.allow_tf32)
+                tf32=torch.backends.cuda.matmul.allow_tf32,
+                ever_active=int(stepper.ever_active.sum()) if getattr(stepper, "ever_active", None) is not None else None)
 
 
 def check_s2tok(scene, checks, weights):
@@ -255,6 +310,74 @@ def check_s2tok(scene, checks, weights):
         if max(gaps.values()) > 1e-5:
             fail(f"S2Tok's .ply does not read back as written: {gaps}")
     write_json(checks / "check_s2tok.json", report)
+    print("CHECKS_OK", json.dumps(report))
+
+
+def check_partial(scene, checks, weights):
+    """G55's bug checks, in one process on the scene's first 40 fed frames (252x252, bf16):
+    with k >= M the partial update equals model.step bit for bit at every step (memory and Gaussians); with k = 400 < M
+    and each selector, the frozen rows keep their tokens, colours and 32 Gaussians from the step before, the active
+    rows change, at most k rows are active, the score covers every token and the memory stays within its cap; and a
+    PartialStep rebuilt every step from the one before's dump() (as the live server does) picks the same active rows
+    and writes the same memory as one kept across the steps."""
+    import torch
+    from s2tok_partial import FIELDS, PartialStep
+    files, _, fed = scene_split(scene)
+    frames = s2tok_frames(files, fed[:40], False)
+    model = s2tok_model(weights, "S-bf16")
+    G, k, report = model.config.gaussians_per_token, 400, {}
+    with torch.no_grad():
+        ref, mine, whole = model.init_memory(), model.init_memory(), PartialStep(model, 10 ** 9, "attn", "bf16")
+        for n, frame in enumerate(frames, 1):
+            ref_out, ref = model.step(frame, ref, precision="bf16")
+            out, mine = whole(frame, mine)
+            if not (all(torch.equal(getattr(ref, f), getattr(mine, f)) for f in ("tokens", "colors", "positions"))
+                    and all(torch.equal(getattr(ref_out.gaussians, f), getattr(out.gaussians, f)) for f in FIELDS)):
+                fail(f"k >= M: step {n} differs from model.step")
+        report["k_ge_M"] = {"steps_equal": len(frames), "tokens": ref.num_tokens}
+        for select in ("attn", "recent", "random", "rr"):
+            step, memory, checked = PartialStep(model, k, select, "bf16"), model.init_memory(), 0
+            twin_memory, cache = model.init_memory(), None
+            for n, frame in enumerate(frames, 1):
+                M = memory.num_tokens
+                tokens, colors = memory.tokens.clone(), memory.colors.clone()
+                before = {f: v.clone() for f, v in step.gaussians.items()} if step.gaussians else None
+                out, memory = step(frame, memory)
+                twin = PartialStep(model, k, select, "bf16")
+                twin.load(cache)
+                _, twin_memory = twin(frame, twin_memory)
+                cache = twin.dump()
+                if (step.active is None) != (twin.active is None) or (
+                        step.active is not None and not torch.equal(step.active, twin.active)) or not torch.equal(
+                        memory.tokens, twin_memory.tokens):
+                    fail(f"{select} step {n}: rebuilt from dump() it picks other rows or writes another memory")
+                check_s2tok_output(out, memory)
+                if memory.num_tokens > model.config.max_scene_tokens:
+                    fail(f"{select}: {memory.num_tokens} tokens over the cap")
+                if n == 1:
+                    continue
+                if step.score.numel() != memory.num_tokens or step.last_active > k:
+                    fail(f"{select} step {n}: score over {step.score.numel()} of {memory.num_tokens} tokens, "
+                         f"{step.last_active} active")
+                if M <= k:
+                    continue
+                frozen = torch.ones(M, dtype=torch.bool, device=tokens.device)
+                frozen[step.active] = False
+                if not (torch.equal(memory.tokens[:M][frozen], tokens[frozen])
+                        and torch.equal(memory.colors[:M][frozen], colors[frozen])):
+                    fail(f"{select} step {n}: a frozen token changed")
+                for f in FIELDS:
+                    now = getattr(out.gaussians, f)[: M * G].reshape(M, G, *before[f].shape[1:])
+                    if not torch.equal(now[frozen], before[f].reshape(M, G, *before[f].shape[1:])[frozen]):
+                        fail(f"{select} step {n}: a frozen token's Gaussians ({f}) changed")
+                if torch.equal(memory.tokens[:M][~frozen], tokens[~frozen]):
+                    fail(f"{select} step {n}: no active token changed")
+                checked += 1
+            if not checked:
+                fail(f"{select}: the memory never grew past k = {k}")
+            report[select] = {"frozen_steps_checked": checked, "tokens": memory.num_tokens,
+                              "ever_active": int(step.ever_active.sum()), "rebuilt_steps_equal": len(frames)}
+    write_json(checks / "check_partial.json", report)
     print("CHECKS_OK", json.dumps(report))
 
 
@@ -802,6 +925,8 @@ def main():
         look_check(Path(arguments[0]))
     elif command == "check-s2tok":
         check_s2tok(Path(arguments[0]), Path(arguments[1]), Path(arguments[2]))
+    elif command == "check-partial":
+        check_partial(Path(arguments[0]), Path(arguments[1]), Path(arguments[2]))
     elif command == "check-recosplat":
         check_recosplat(Path(arguments[0]), Path(arguments[1]), Path(arguments[2]))
     elif command == "run":

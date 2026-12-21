@@ -296,6 +296,14 @@ class Server:
             if not user.active or keyframe < user.fresh_from:
                 continue
             start = now()
+            if self.parked(user):
+                end = now()
+                message = self.update_format.rewrite(user.last_message, user=rank, keyframe=keyframe, release=release,
+                                                     server_end=end, parked=True)
+                self.last_served = rank
+                self.loop.call_soon_threadsafe(self.deliver, user, keyframe, release, end, now() - start, message,
+                                               torch.cuda.memory_reserved(), {"parked": True})
+                continue
             try:
                 if user.previous is None or keyframe == 0:  # keyframe 0, or the user's first job to reach the GPU
                     user.previous = self.engine.prime(frame)
@@ -317,8 +325,10 @@ class Server:
             self.last_served = rank
             if self.stride:
                 self.stride.served(rank)
+            header = pred_gs.get("_header", {}) if isinstance(pred_gs, dict) else {}
             self.loop.call_soon_threadsafe(self.deliver, user, keyframe, release, end, service, message,
-                                           torch.cuda.memory_reserved())
+                                           torch.cuda.memory_reserved(),
+                                           {key: header[key] for key in ("tokens", "active") if key in header})
 
     # ---- event loop side ----
     def price(self):
@@ -427,12 +437,18 @@ class Server:
             self.jobs[user.rank] = (user, keyframe, release, frame)
             self.cond.notify()
 
-    def deliver(self, user, keyframe, release, end, service, message, reserved):
+    def parked(self, user):
+        """G58's --park: a user whose S2Tok memory is full gets its last scene again and costs no model step, since no
+        patch can enter a full memory."""
+        return (self.args.park and user.previous is not None and user.last_message is not None
+                and int(user.previous["tokens"].shape[0]) >= self.engine.model.config.max_scene_tokens)
+
+    def deliver(self, user, keyframe, release, end, service, message, reserved, extra=None):
         if keyframe < user.fresh_from:
             return
         self.broadcast({"event": "update", "rank": user.rank, "keyframe": keyframe, "latency": end - release,
                         "service": service, "batch": 1, "reserved": reserved, "bytes": len(message),
-                        "state_bytes": user.state_bytes}, binary=message)
+                        "state_bytes": user.state_bytes, **(extra or {})}, binary=message)
         if not user.active:
             return
         user.last_message = message
@@ -1115,6 +1131,15 @@ def main():
     parser.add_argument("--service-floor", type=float, default=0.0,
                         help="seconds: the least update time admission charges each session (G51: a full scene's "
                              "update for s2tok); 0 charges the measured estimate alone")
+    parser.add_argument("--active-tokens", type=int, default=0,
+                        help="s2tok: run only this many scene tokens through the network each update (G56's partial "
+                             "update, bench/s2tok_partial.py); 0 runs all of them")
+    parser.add_argument("--select", choices=["attn", "recent", "random"], default="attn",
+                        help="--active-tokens: choose them by the admission head's attention, the newest, or at random")
+    parser.add_argument("--seed", type=int, default=0,
+                        help="--select random: the n-th scene this server starts (the warm-up's first) draws from seed + n")
+    parser.add_argument("--park", action="store_true",
+                        help="s2tok: a user whose memory is full gets its last scene again, with no model step (G58)")
     parser.add_argument("--policy", choices=["rr", "wfq"], default="rr")
     parser.add_argument("--allow-weight", action="store_true",
                         help="with --policy wfq: take each user's weight from /user?weight=w; off, every user weighs 1")
@@ -1144,6 +1169,8 @@ def main():
     if (args.hibernate_after > 0 or args.preempt) and shutil.which(args.cuda_checkpoint) is None:
         parser.error(f"--hibernate-after and --preempt need NVIDIA's cuda-checkpoint ({args.cuda_checkpoint} not found; "
                      "bench/live.sh mounts it from $CUDA_CHECKPOINT)")
+    if (args.active_tokens or args.park) and args.model != "s2tok":
+        parser.error("--active-tokens and --park need --model s2tok")
     if args.allow_weight and args.policy != "wfq":
         parser.error("--allow-weight needs --policy wfq")
     if args.window < 1:
