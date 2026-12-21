@@ -16,18 +16,23 @@
 // tells the server when it is hidden or shown ({"event":"idle"/"active"}), so the server can suspend it.
 // servers=Name=wss://host,Name=wss://host:port puts one button per server (one model each) in the header; the
 // page first joins server= or else the first one, and pressing another ends this session and joins that server.
+// With neither server= nor servers=, the list is the live demo's two servers (servers.ts) and the page first joins
+// the one at its own address. The pad under the view holds camera moves in the viewer (orbit-control.ts).
 import { sparkline, HISTORY } from './sparkline';
 import { parseHeader } from './ssu';
 import { ScanGame } from './scan-game';
 import type { SsuStats } from './ssu-apply';
 import { measureConfig, environment, clearStats, snapshotStats, banner, report, guardVisibility, INTERRUPTED_TEXT, viewerQuery } from './measure';
+import { demoServers } from './servers';
 
 const params = new URLSearchParams(window.location.search);
-const SERVERS = (params.get('servers') ?? '').split(',').map((entry) => {
+const LISTED = (params.get('servers') ?? '').split(',').map((entry) => {
     const cut = entry.indexOf('=');
     return { name: entry.slice(0, cut).trim(), url: entry.slice(cut + 1).trim().replace(/\/$/, '') };
 }).filter((s) => s.name && /^wss?:\/\/./.test(s.url));
-const SERVER = (params.get('server') ?? SERVERS[0]?.url ?? 'ws://localhost:8765').replace(/\/$/, '');
+const SERVERS = LISTED.length || params.has('server') ? LISTED : demoServers(window.location);
+const SERVER = (params.get('server') ?? SERVERS.find((s) => new URL(s.url).host === window.location.host)?.url
+    ?? SERVERS[0]?.url ?? 'ws://localhost:8765').replace(/\/$/, '');
 let server = SERVER;   // changes when the session is migrated to another server or the user picks another model
 const W = 512, H = 288, JPEG_QUALITY = 0.85;
 const $ = (id: string) => document.getElementById(id)!;
@@ -212,6 +217,36 @@ function clearViewer() {
     viewer.classList.remove('ready');
     viewer.contentWindow!.location.reload();
 }
+
+// The camera pad: pressing a key holds its move in the viewer until the finger or pointer lets go.
+function cameraMessage(action: string | undefined, on: boolean) {
+    viewer.contentWindow?.postMessage({ type: 'ssu-camera', action, on }, window.location.origin);
+}
+for (const key of document.querySelectorAll<HTMLButtonElement>('#pad [data-act]')) {
+    const action = key.dataset.act!;
+    const stop = () => {
+        if (!key.classList.contains('held')) return;
+        key.classList.remove('held');
+        cameraMessage(action, false);
+    };
+    key.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        key.setPointerCapture(e.pointerId);
+        key.classList.add('held');
+        cameraMessage(action, true);
+    });
+    key.addEventListener('pointerup', stop);
+    key.addEventListener('pointercancel', stop);
+    key.addEventListener('lostpointercapture', stop);
+}
+$('cam-reset').onclick = () => cameraMessage('reset', true);
+$('pad').addEventListener('contextmenu', (e) => e.preventDefault());
+function releaseCamera() {
+    for (const key of document.querySelectorAll('#pad .held')) key.classList.remove('held');
+    cameraMessage(undefined, false);
+}
+window.addEventListener('blur', releaseCamera);
+document.addEventListener('visibilitychange', () => { if (document.hidden) releaseCamera(); });
 
 // ------------------------------------------------------------------------------------------------
 // The scan game (G50): chosen before connecting; the meter and the wave follow the updates the viewer shows

@@ -7,28 +7,13 @@
   </head>
   <body>
     <div id="splatserve-links" class="splatserve-links">
-      SplatServe: this is WebSplatter's evaluation page. For live streaming, open the user page with
-      <a id="demo-StreamSplat" href="./user.html?server=ws://localhost:8765">StreamSplat</a> or
-      <a id="demo-S2Tok" href="./user.html?server=ws://localhost:8768">S2Tok</a> (a button on the page switches between them),
-      or watch the <a id="monitor-StreamSplat" href="./monitor.html">StreamSplat</a> or <a id="monitor-S2Tok" href="./monitor.html">S2Tok</a> monitor.
-      Over ssh port forwards: <a href="./user.html?server=ws://localhost:8766">StreamVGGT</a> or
-      <a href="./user.html?server=ws://localhost:8767">CUT3R</a>.
-      Do not press Start Evaluation: it sends results to an external bench server.
+      Live demo <a id="demo-StreamSplat" href="./user.html?server=ws://localhost:8765">StreamSplat</a> ·
+      <a id="demo-S2Tok" href="./user.html?server=ws://localhost:8768">S2Tok</a>,
+      monitors <a id="monitor-StreamSplat" href="./monitor.html">StreamSplat</a> · <a id="monitor-S2Tok" href="./monitor.html">S2Tok</a>,
+      ssh <a href="./user.html?server=ws://localhost:8766">StreamVGGT</a> · <a href="./user.html?server=ws://localhost:8767">CUT3R</a>.
+      Do not press Start Evaluation.
     </div>
-    <script>
-    (function() {
-      // StreamSplat and S2Tok run on fixed ports: 443 and 8443 behind tailscale serve, 8765 and 8768 over plain http.
-      const secure = location.protocol === 'https:';
-      const ports = { StreamSplat: secure ? '' : '8765', S2Tok: secure ? '8443' : '8768' };
-      const host = (name) => location.hostname + (ports[name] ? ':' + ports[name] : '');
-      const socket = (name) => (secure ? 'wss://' : 'ws://') + host(name);
-      const servers = Object.keys(ports).map((name) => name + '=' + socket(name)).join(',');
-      for (const name of Object.keys(ports)) {
-        document.getElementById('demo-' + name).href = './user.html?' + new URLSearchParams({ servers, server: socket(name) });
-        document.getElementById('monitor-' + name).href = location.protocol + '//' + host(name) + '/monitor.html?' + new URLSearchParams({ server: socket(name) });
-      }
-    })();
-    </script>
+    <script type="module" src="./src/ssu/front-links.ts"></script>
     <div id="ui-panel-container" class="ui-panel">
       <h4 class="panel-heading">Quick Load</h4>
       <div class="ui-row">

@@ -8,7 +8,7 @@ import { loadGltfFromFile, loadGltfFromURL } from './gltf-loader.ts';
 import { loadSsuFromURL } from './ssu/ssu-loader.ts';
 import { STREAMSPLAT_IMAGE, DIST, DEPTH_SQUASH, FOV_3D, DIST_3D, PIVOT_D, type SsuHeader } from './ssu/ssu.ts';
 import { ssuViewFromUrl } from './ssu/ssu-loader.ts';
-import { OrbitControl, addOrbitBar } from './ssu/orbit-control.ts';
+import { OrbitControl, addOrbitBar, followParentCamera } from './ssu/orbit-control.ts';
 import { startSsuPlayer } from './ssu/ssu-player.ts';
 import { startSsuExternal } from './ssu/ssu-external.ts';
 import { isDebugInteractionEnabled, setupDebugInteractions } from './debug-interactions.ts';
@@ -599,6 +599,7 @@ export default async function init(
         orbit = new OrbitControl(camera, canvas, vec3.create(0, 0, pivotZ), pivotZ, ssuView === '3d' ? FOV_3D : 45 / 180 * Math.PI);
         resetCamera = () => orbit!.reset();
         if (paramsa.get('ssu_ui') !== '0') addOrbitBar(orbit);
+        followParentCamera(orbit);
     }
 
     // A static scene (S2Tok's whole scene, ssu.ts): a 50 degree perspective camera that starts at the
