@@ -2662,10 +2662,11 @@ Registered in plan mode (plan `misty-painting-summit`, the whole-scene step 0) a
 
 **Command.**
 ```
-git checkout g42-whole-scene-step0 -- experiments/stateful-recon/run_G42_whole-scene-step0.sh   # the runner, kept at this tag
+git checkout d5faa28 -- experiments/stateful-recon/run_G42_whole-scene-step0.sh bench/wholescene_step0.py   # the runner and scoring as run (reference 20.66)
 bash experiments/stateful-recon/run_G42_whole-scene-step0.sh look      # stage A
 bash experiments/stateful-recon/run_G42_whole-scene-step0.sh           # stage B; here it stopped with exit 3 at bug check 6
 python3 -m json.tool outputs/stateful-recon/G42/metrics.json            # S-repro per scene and the check
+git checkout HEAD -- bench/wholescene_step0.py                          # back to the current scoring (reference 18.00)
 ```
 
 **Result.**
