@@ -8,8 +8,10 @@ or (--batch, streamsplat only) all N users served by one process that batches th
   server : streamsplat with one model for --n users on the same release schedules as user; each step takes the
            pending updates (at most one per user), oldest release first (--policy fifo) or round-robin over the
            users (--policy rr), up to --batch, and runs them as one batch. --heavy-period gives rank 0 its own period.
-  sweep  : refuse to run unless the GPU is free, optionally start a user-level MPS daemon, spawn --n users (or one
-           server), sample nvidia-smi every 0.5 s, then write summary.json into a fresh --run-dir.
+  sweep  : wait until the 1-minute load average is below $LOAD_MAX (default 8; exit 1 after $LOAD_WAIT_S, default
+           3600 s), refuse to run unless the GPU is free, optionally start a user-level MPS daemon, spawn --n users
+           (or one server), sample nvidia-smi every 0.5 s, then write summary.json (with /proc/loadavg before any
+           container, at go and at the end) into a fresh --run-dir.
 
 The sweep itself only needs the stdlib. anysplat users run on the host with ENV_PY; each streamsplat user is
 its own container from STREAMSPLAT_IMAGE (--pid=host, so nvidia-smi on the host sees the user's own PID).
@@ -26,6 +28,9 @@ VIDEO = Path(os.environ.get("CAPACITY_VIDEO", REPO / "third_party/data/kitti360/
 SIZE = 448
 STREAMSPLAT = (REPO / "third_party/StreamSplat").resolve()  # @ 5d686e9, untracked: the repository has no license
 STREAMSPLAT_IMAGE = os.environ.get("STREAMSPLAT_IMAGE", "streamsplat:5d686e9")  # docker/streamsplat/Dockerfile
+# how a container gets the GPU: "--gpus all" (the Ada); Docker 29.10 on meow4 rejects that form, so there
+# DOCKER_GPUS="--device nvidia.com/gpu=all" (CDI). An environment setting, not a parameter of any experiment.
+DOCKER_GPUS = os.environ.get("DOCKER_GPUS", "--gpus all").split()
 TORCH_HUB = HOME / ".cache/torch"                            # holds dinov2_vitb14_reg4 and vgg16, so users run offline
 
 
@@ -396,6 +401,9 @@ def setup_streamsplat_server(args):
     def skip(rank, count):  # --latest-wins (G19): the user's next update takes the keyframe count clip frames later
         consumed[rank] += count
 
+    def forget(rank):  # G44: a process that takes a user over holds none of its features; the next update primes again
+        previous[rank] = None
+
     def mark_go():  # --upload thread: update j of a user after go takes clip frame (rank * 7 + base + j)
         base[:] = consumed[:]
         going.append(True)
@@ -405,7 +413,7 @@ def setup_streamsplat_server(args):
         ready.setdefault((rank, j), Future()).set_result((index, decode_keyframe(jpegs[index], depth_hw, "cpu")))
 
     chosen = cached_step if getattr(args, "cache", False) else step
-    chosen.skip = skip
+    chosen.skip, chosen.forget = skip, forget
     if upload == "thread":
         chosen.mark_go, chosen.prefetch = mark_go, prefetch
     return chosen, tensor_bytes(model, *[entry[1] for entry in by_model.values()])
@@ -486,24 +494,36 @@ def order_pending(pending, release, policy, last_served, n):
 
 class Stride:
     """G32's --policy wfq: weighted fair sharing by stride scheduling (Waldspurger and Weihl 1995; Linux CFS's
-    vruntime is the same idea). Each user has a pass; a step takes the released user with the lowest pass, and
-    serving a user advances its pass by 1 / weight, so backlogged users are served in proportion to their weights.
-    A user whose updates were all served and who releases again starts from the pass of the last update served,
-    so being idle earns no credit for a later burst."""
+    vruntime is the same idea). Each user has a pass; a step takes the released user with the lowest pass, the one
+    with the oldest release on a tie, and serving a user advances its pass by 1 / weight, so backlogged users are
+    served in proportion to their weights. A user whose updates were all served and who releases again starts from
+    the pass of the last update served, so being idle earns no credit for a later burst."""
 
     def __init__(self, weights):
         self.weights, self.passes, self.virtual, self.waiting = weights, [0.0] * len(weights), 0.0, set()
 
-    def order(self, released):
+    def order(self, released, release):
+        """released: the ranks with an update waiting; release(rank): when its oldest waiting update was released."""
         for rank in released:
             if rank not in self.waiting:
                 self.passes[rank] = max(self.passes[rank], self.virtual)
         self.waiting = set(released)
-        return sorted(released, key=lambda rank: (self.passes[rank], rank))
+        return sorted(released, key=lambda rank: (self.passes[rank], release(rank), rank))
 
     def served(self, rank):
         self.virtual = self.passes[rank]
         self.passes[rank] += 1 / self.weights[rank]
+
+
+WEIGHT_MIN, WEIGHT_MAX = 0.1, 100.0
+
+
+def weight_ok(text):
+    """A G32 weight is a number in [0.1, 100]: an inf weight never advances its user's pass, 0 cannot divide it."""
+    try:
+        return WEIGHT_MIN <= float(text) <= WEIGHT_MAX  # false for nan
+    except ValueError:
+        return False
 
 
 def user_weights(args):
@@ -518,11 +538,25 @@ def serve(args):
                      <= --admission-margin x the throughput it measures (updates/s, from the median warm-up update,
                      then an EWMA of each update's service), else rejects it for the whole run.
       --latest-wins: when a user is served, the keyframes released before its newest one are dropped unserved
-                     and the update takes the newest one, paired with the last served keyframe."""
+                     and the update takes the newest one, paired with the last served keyframe.
+    G44 adds --fault-at and three roles (--role, which sweep --recovery sets):
+      primary: as above. With --fault-at S, the step that would serve --fault-rank's first keyframe released S s or
+               more after go raises instead, as an update that meets a bug or an undecodable keyframe would, after
+               a fault line in every user's log; the process exits 1 and all its users lose service.
+      standby: sets up and warms up beside the primary, writes its PID to ready.standby, then waits for the takeover
+               file, writing nothing to the users' logs before it; takeover {"at": null} means no fault: it exits.
+      restart: started by sweep once the primary has died; sets up, warms up and takes over at once.
+    A process that takes over resumes from the users' logs: a user's next keyframe follows the last one served or
+    dropped, the keyframes released in between except the newest are dropped as outage, and the user's cached
+    features are forgotten, so its first update primes again, as a joining user's does."""
+    t_process = time.time()  # G44: before torch is imported
     import torch
     servers, index = getattr(args, "servers", 1), getattr(args, "server_index", 0)
     own = [rank for rank in range(args.n) if server_of(args, rank) == index]  # G26, G31: this server's users
-    outs = {rank: open(Path(args.out, f"user{rank}.jsonl"), "w") for rank in own}
+    role = getattr(args, "role", "primary")
+    fault_at, fault_rank = getattr(args, "fault_at", 0.0), getattr(args, "fault_rank", 0)
+    # G44: a standby or restart opens the users' logs to append only when it takes over
+    outs = {rank: open(Path(args.out, f"user{rank}.jsonl"), "w") for rank in own} if role == "primary" else {}
     admission, latest_wins = getattr(args, "admission", False), getattr(args, "latest_wins", False)
     stream = getattr(args, "stream", "off")
     if stream != "off":
@@ -535,6 +569,7 @@ def serve(args):
 
     try:
         step, weight_bytes = setup_streamsplat_server(args)
+        setup_done = time.time()
         for first in range(0, len(own), args.batch):  # every user's first keyframe
             step(own[first:first + args.batch])
         warm_services = []
@@ -549,27 +584,59 @@ def serve(args):
         service_estimate = percentile(warm_services, .5)
         streamer = Streamer(args.n, args.stream_port, args.out, args.record_users) if stream != "off" else None
         torch.cuda.reset_peak_memory_stats()
-        for rank in own:
-            emit(rank, event="ready", weight_bytes=weight_bytes, reserved=torch.cuda.memory_reserved(),
-                 python_optimize=not __debug__,  # true under -O (--nosync)
-                 depth_bf16=getattr(args, "depth_bf16", False),  # what the server itself received
-                 admission=admission, latest_wins=latest_wins, stream=stream,
-                 pinned_inputs=getattr(args, "pinned_inputs", False), depth_model=user_plan(args)[rank][0],
-                 upload=getattr(args, "upload", "orig"), policy=policy, weight=user_weights(args)[rank],
-                 period=user_plan(args)[rank][1], servers=servers, server_index=index,
-                 split=getattr(args, "split", "mod"), sm_share=os.environ.get("CUDA_MPS_ACTIVE_THREAD_PERCENTAGE"))
-        Path(args.barrier, f"ready.{index}").touch()
+        warm_done = time.time()
         go = Path(args.barrier, "go")
-        while not go.exists():
-            time.sleep(0.01)
+        takeover_at = None
+        if role == "primary":
+            for rank in own:
+                emit(rank, event="ready", weight_bytes=weight_bytes, reserved=torch.cuda.memory_reserved(),
+                     python_optimize=not __debug__,  # true under -O (--nosync)
+                     depth_bf16=getattr(args, "depth_bf16", False),  # what the server itself received
+                     admission=admission, latest_wins=latest_wins, stream=stream,
+                     pinned_inputs=getattr(args, "pinned_inputs", False), depth_model=user_plan(args)[rank][0],
+                     upload=getattr(args, "upload", "orig"), policy=policy, weight=user_weights(args)[rank],
+                     period=user_plan(args)[rank][1], servers=servers, server_index=index,
+                     split=getattr(args, "split", "mod"), sm_share=os.environ.get("CUDA_MPS_ACTIVE_THREAD_PERCENTAGE"),
+                     fault_at=fault_at, fault_rank=fault_rank, recovery=getattr(args, "recovery", "none"))
+            Path(args.barrier, f"ready.{index}").touch()
+            while not go.exists():
+                time.sleep(0.01)
+        else:  # G44: the PID lets the sweep's summary count this process as ours, not as another GPU user
+            Path(args.barrier, f"ready.{role}").write_text(str(os.getpid()))
+            if role == "standby":
+                takeover = Path(args.barrier, "takeover")  # sweep writes it whole, by rename
+                while not takeover.exists():
+                    time.sleep(0.005)
+                takeover_at = json.loads(takeover.read_text())["at"]
+                if takeover_at is None:  # the primary ended without a fault
+                    return
+        t_go = float(go.read_text())
         periods = [period for _, period in user_plan(args)]  # G25: each user's own keyframe period
-        origin = [float(go.read_text()) + rank / args.n * periods[rank] for rank in range(args.n)]  # as user's t0
+        origin = [t_go + rank / args.n * periods[rank] for rank in range(args.n)]  # as user's t0
         done = [0] * args.n
         active = set(own)
         undecided, admitted = set(own) if admission else set(), set()
         last = [math.ceil(args.duration / period) - 1 if period else None for period in periods]  # each user's last keyframe
         if args.max_updates:
             last = [args.max_updates - 1 if value is None else min(value, args.max_updates - 1) for value in last]
+        if role != "primary":  # G44: take the primary's users over, from their logs
+            resume_at = time.time()
+            for rank in own:
+                path = Path(args.out, f"user{rank}.jsonl")
+                rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+                handled = [row["j"] for row in rows if row["event"] in ("update", "drop")]
+                outs[rank] = open(path, "a")
+                first = max(handled) + 1 if handled else 0
+                # the newest keyframe released by now is served next; past the schedule's end, none is left
+                newest = max(first, min(math.floor((resume_at - origin[rank]) / periods[rank]), last[rank] + 1))
+                for j in range(first, newest):
+                    emit(rank, event="drop", j=j, release=origin[rank] + j * periods[rank], outage=True)
+                if newest > first:
+                    step.skip(rank, newest - first)
+                done[rank] = newest
+                step.forget(rank)
+                emit(rank, event="resume", role=role, t_process=t_process, setup_done=setup_done, warm_done=warm_done,
+                     takeover_at=takeover_at, resume_at=resume_at, from_j=first, next_j=newest)
 
         last_served = args.n - 1
         stride = Stride(user_weights(args)) if policy == "wfq" else None
@@ -601,7 +668,7 @@ def serve(args):
                     active.discard(rank)
                     emit(rank, event="rejected", join=origin[rank], rate=rate, admitted=len(admitted))
             released = [rank for rank in active if release(rank) <= now]
-            pending = (stride.order(released) if stride else order_pending(released, release, policy, last_served, args.n))[:args.batch]
+            pending = (stride.order(released, release) if stride else order_pending(released, release, policy, last_served, args.n))[:args.batch]
             if not pending:
                 if active:
                     time.sleep(max(0.0, min(release(rank) for rank in active) - time.time()))
@@ -614,6 +681,11 @@ def serve(args):
                     if newest > done[rank]:
                         step.skip(rank, newest - done[rank])
                         done[rank] = newest
+            if fault_at and role == "primary" and fault_rank in pending and release(fault_rank) >= t_go + fault_at:
+                at = time.time()  # G44: the injected fault
+                for rank in own:
+                    emit(rank, event="fault", at=at, fault_rank=fault_rank, fault_j=done[fault_rank])
+                raise RuntimeError(f"G44 injected fault: user {fault_rank}'s keyframe {done[fault_rank]} could not be decoded")
             start = time.time()
             fields, pred_gs = step(pending)
             end = time.time()
@@ -646,9 +718,12 @@ def serve(args):
     except (torch.cuda.OutOfMemoryError, RuntimeError) as error:
         if "out of memory" not in str(error).lower():
             raise
-        for rank in own:
+        for rank in outs:  # G44: a standby that has not taken over has no logs open
             emit(rank, event="oom", msg=str(error)[:300])
         sys.exit(3)
+
+
+RELEASE_TOL = 1e-3  # epoch seconds are 2.4e-7 apart, and each release summed from the last loses up to 1e-7 (2e-5 in 50 s)
 
 
 def serve_elastic(args):
@@ -657,14 +732,18 @@ def serve_elastic(args):
     rank; user r joins at go + r * --join-every and, if admitted, is released every its current period until it
     leaves, --lifetime s after joining (0: at go + --duration). At each join bench/allocator.py elastic() admits or
     rejects the newcomer (every admitted user at its floor configuration must fit 0.89 GPU s per s), and at each join
-    and leave, unless --no-upgrade, spends the rest of the budget raising configurations; a user whose configuration
-    changes keeps its last release and takes the new period from it.
+    and leave, unless --no-upgrade, spends the rest of the budget raising configurations; the joins and leaves due at
+    one check are taken in order and only the last plan is applied, so a configuration changed and changed back within
+    a check is no change. A user whose configuration changes drops its releases already due under the old one, keeps
+    its last release (served or dropped) and takes the new period from it, but no earlier than the change, for every
+    release from then on. A release within RELEASE_TOL of its user's leave is at the leave, not before it.
     --join-jitter J (G29): user r joins at go + r * --join-every + U(0, J), seeded by --join-seed.
     --phase (G29): releases fall on the frame grid (go + m / 24 s); a newcomer, or a user whose configuration changes,
     takes its next release in the coming period at the frame bench/allocator.py place() picks, where the other users'
     releases are fewest, and keeps that phase until its configuration changes again.
     Logs: admitted/rejected/left, config (gap, period, quality, load; with --phase the next release) at every change,
-    update as serve's. Batch 1."""
+    update as serve's, drop for each release still waiting when its user leaves (at_leave) or its configuration
+    changes (at_change). Batch 1."""
     import torch
     import allocator
     cells = {(cell["model"], cell["gap"]): cell for cell in json.loads(Path(args.elastic).read_text())}
@@ -702,9 +781,22 @@ def serve_elastic(args):
         leave = [min(join[rank] + args.lifetime, end_time) if args.lifetime else end_time for rank in range(args.n)]
         events = sorted([(join[rank], 1, rank) for rank in range(args.n)]  # a leave only if it comes before the end
                         + [(leave[rank], 0, rank) for rank in range(args.n) if leave[rank] < end_time])
-        admitted, config, next_release, last_release, count = set(), {}, {}, {}, {}
+        admitted, config, next_release, last_release, count, not_before = set(), {}, {}, {}, {}, {}
+
+        def after(rank, released):  # the release that follows released, not before not_before; with --phase on the grid
+            following = released + cells[config[rank]]["period"]
+            if args.phase:
+                return t0 + max(round((following - t0) * allocator.FPS), frame_of(not_before[rank])) / allocator.FPS
+            return max(not_before[rank], following)
+
+        def drop(rank, until, **why):  # log each release before until that was never served, and move past it
+            while next_release[rank] < until:
+                emit(rank, event="drop", j=count[rank], release=next_release[rank], **why)
+                last_release[rank], count[rank] = next_release[rank], count[rank] + 1
+                next_release[rank] = after(rank, next_release[rank])
+
         while True:
-            now = time.time()
+            now, plan = time.time(), None
             while events and events[0][0] <= now:
                 _, joining, who = events.pop(0)
                 if joining:
@@ -715,28 +807,29 @@ def serve_elastic(args):
                     emit(who, event="admitted" if accepted else "rejected", join=join[who], load=load)
                 elif who in admitted:
                     admitted.discard(who)  # no release from now on; what was served stays served
+                    drop(who, leave[who] - RELEASE_TOL, at_leave=True)
                     config.pop(who, None)
                     phases.pop(who, None)
                     accepted, plan, load = allocator.elastic(cells, floors, admitted, None, upgrade=args.upgrade)
                     emit(who, event="left", at=now, load=load)
-                else:
-                    continue
-                for rank, key in sorted(plan.items()):
-                    if config.get(rank) != key:
-                        config[rank] = key
-                        if args.phase:
-                            phases.pop(rank, None)
-                            earliest = max(frame_of(now), frame_of(join[rank]),
-                                           frame_of(last_release[rank]) + 1 if rank in last_release else 0)
-                            first = allocator.place(phases, key[1], earliest, horizon)
-                            phases[rank] = (key[1], first % key[1])
-                            next_release[rank] = t0 + first / allocator.FPS
-                        elif rank in last_release:
-                            next_release[rank] = last_release[rank] + cells[key]["period"]
-                        emit(rank, event="config", at=now, gap=key[1], period=cells[key]["period"],
-                             quality=cells[key]["quality"], load=load,
-                             **({"next_release": next_release[rank]} if args.phase else {}))
-            active = [rank for rank in admitted if next_release[rank] < leave[rank]]
+            for rank, key in sorted((plan or {}).items()):  # the check's last plan against the configurations before it
+                if config.get(rank) != key:
+                    if rank in config:  # a change, not the newcomer's first configuration
+                        drop(rank, min(now + RELEASE_TOL, leave[rank] - RELEASE_TOL), at_change=True)
+                    config[rank], not_before[rank] = key, now
+                    if args.phase:
+                        phases.pop(rank, None)
+                        earliest = max(frame_of(now), frame_of(join[rank]),
+                                       frame_of(last_release[rank]) + 1 if rank in last_release else 0)
+                        first = allocator.place(phases, key[1], earliest, horizon)
+                        phases[rank] = (key[1], first % key[1])
+                        next_release[rank] = t0 + first / allocator.FPS
+                    elif rank in last_release:
+                        next_release[rank] = after(rank, last_release[rank])
+                    emit(rank, event="config", at=now, gap=key[1], period=cells[key]["period"],
+                         quality=cells[key]["quality"], load=load,
+                         **({"next_release": next_release[rank]} if args.phase else {}))
+            active = [rank for rank in admitted if next_release[rank] < leave[rank] - RELEASE_TOL]
             if not active and not events:
                 break
             due = sorted((rank for rank in active if next_release[rank] <= now), key=lambda rank: next_release[rank])
@@ -753,9 +846,7 @@ def serve_elastic(args):
                  service=end - start, batch=1, gap=config[rank][1], peak_alloc=torch.cuda.max_memory_allocated(),
                  reserved=torch.cuda.memory_reserved(), **fields)
             last_release[rank], count[rank] = released, count[rank] + 1
-            next_release[rank] = released + cells[config[rank]]["period"]
-            if args.phase:  # stay on the grid
-                next_release[rank] = t0 + round((next_release[rank] - t0) * allocator.FPS) / allocator.FPS
+            next_release[rank] = after(rank, released)
     except (torch.cuda.OutOfMemoryError, RuntimeError) as error:
         if "out of memory" not in str(error).lower():
             raise
@@ -841,8 +932,57 @@ def percentile(values, q):
     return values[max(0, math.ceil(q * len(values)) - 1)] if values else None
 
 
+def fault_fields(rows, updates):
+    """G44: one user's outage. gap: from its last update finished before the fault to its first finished after it,
+    the time its picture stood still; recovery: from the fault to that first update; outage_drops: the keyframes no
+    process served; pre_p95: latency p95 before the fault; post_p95: of the keyframes released 3 s or more after the
+    takeover, once every user has primed again."""
+    fault = next((row for row in rows if row["event"] == "fault"), None)
+    if not fault:
+        return {"fault": None}
+    resume = next((row for row in rows if row["event"] == "resume"), None)
+    at = fault["at"]
+    before, after = [row for row in updates if row["end"] <= at], [row for row in updates if row["end"] > at]
+    last_before = max((row["end"] for row in before), default=None)
+    first_after = min((row["end"] for row in after), default=None)
+    post = [row["latency"] for row in after if resume and row["release"] >= resume["resume_at"] + 3]
+    return {"fault": at, "resume": resume["resume_at"] if resume else None, "first_after": first_after,
+            "gap": first_after - last_before if first_after is not None and last_before is not None else None,
+            "recovery": first_after - at if first_after is not None else None,
+            "outage_drops": sum(row["event"] == "drop" and row.get("outage", False) for row in rows),
+            "pre_p95": percentile([row["latency"] for row in before], .95),
+            "post_p95": percentile(post, .95), "post_updates": len(post)}
+
+
+def fault_summary(run, users, resume, samples):
+    """G44: the run's fault, its detection and takeover (fault.json, which sweep writes) and where the time went.
+    restart: the replacement's container and interpreter start, setup (torch import, the models to the GPU), priming
+    and warm-up (CUDA graphs), handover; standby: the takeover signal and handover. first_update: from the takeover
+    to the first and the last user's first update. Whole-GPU memory before the fault and over the whole run."""
+    path = run / "fault.json"
+    record = json.loads(path.read_text()) if path.exists() else {}
+    at = min((user["fault"] for user in users if user.get("fault")), default=None)
+    firsts = [user["first_after"] for user in users if user.get("first_after") is not None]
+    phases = {}
+    if at and record.get("detect"):
+        phases["detect"] = record["detect"] - at
+    if resume and record.get("launch"):  # restart
+        phases.update(start=resume["t_process"] - record["launch"], setup=resume["setup_done"] - resume["t_process"],
+                      warmup=resume["warm_done"] - resume["setup_done"], handover=resume["resume_at"] - resume["warm_done"])
+    if resume and record.get("takeover"):  # standby
+        phases.update(signal=record["takeover"] - record["detect"], handover=resume["resume_at"] - record["takeover"])
+    if resume and firsts:
+        phases.update(first_update=min(firsts) - resume["resume_at"], last_first_update=max(firsts) - resume["resume_at"])
+    memory = [(row["t"], int(row["gpu"].split(", ")[1])) for row in samples if row["gpu"].split(", ")[1].isdigit()]
+    return {**record, "at": at, "role": resume["role"] if resume else None, "phases": phases,
+            "gpu_mem_mib_pre_fault": max((mib for t, mib in memory if at and t < at), default=None),
+            "gpu_mem_mib_max": max((mib for _, mib in memory), default=None)}
+
+
 def summarise(run, args, procs, t_go):
     plan = user_plan(args)
+    fault_at = getattr(args, "fault_at", 0)
+    pids_seen, resume = set(), None  # G44: every process that wrote a user's log, and the takeover's resume line
     expected_of = [args.max_updates or math.ceil(args.duration / period) for _, period in plan]  # G25: per user
     elastic = bool(getattr(args, "elastic", None))
     if elastic:  # G27: no fixed count; every release up to the end is served before the server stops
@@ -857,6 +997,8 @@ def summarise(run, args, procs, t_go):
         rows = [json.loads(line) for line in log.read_text().splitlines()] if log.exists() else []
         updates = [row for row in rows if row["event"] == "update"]
         ready = next((row for row in rows if row["event"] == "ready"), {})
+        pids_seen.update(row["pid"] for row in rows)
+        resume = resume or next((row for row in rows if row["event"] == "resume"), None)
         latency, service = [row["latency"] for row in updates], [row["service"] for row in updates]
         oom = any(row["event"] == "oom" for row in rows)
         rejected = any(row["event"] == "rejected" for row in rows)
@@ -888,6 +1030,8 @@ def summarise(run, args, procs, t_go):
         users.append({"rank": rank, "pid": rows[0]["pid"] if rows else proc.pid, "rc": proc.returncode, "oom": oom,
                       "updates": len(updates), "expected": expected, "period": plan[rank][1], "rejected": rejected, "dropped": dropped,
                       **({"quality_time_mean": quality_mean, "reconfigurations": max(len(configs) - 1, 0),
+                          "dropped_at_leave": sum(bool(row.get("at_leave")) for row in rows),
+                          "dropped_at_change": sum(bool(row.get("at_change")) for row in rows),
                           "join": next((row["join"] for row in rows if row["event"] in ("admitted", "rejected")), None)}
                          if elastic else {}),
                       "age_mean": sum(ages) / len(ages) if ages else None, "age_p95": percentile(ages, .95),
@@ -907,10 +1051,13 @@ def summarise(run, args, procs, t_go):
                           "ser_p95": percentile([row["serialize"] for row in updates], .95),
                           "bytes_p50": percentile([row["bytes"] for row in updates], .5)} if streamed else {}),
                       **({"batch_p50": percentile([row["batch"] for row in updates], .5),
-                          "batch_max": max((row["batch"] for row in updates), default=None)} if args.batch else {})})
+                          "batch_max": max((row["batch"] for row in updates), default=None)} if args.batch else {}),
+                      **(fault_fields(rows, updates) if fault_at else {})})
     samples = [json.loads(line) for line in (run / "smi.jsonl").read_text().splitlines()]
     proc_mib, foreign = {}, set()
-    ours = {entry["pid"] for entry in users}
+    # G44: a standby or restart process is ours too; it wrote its PID to ready.<role>
+    ours = {entry["pid"] for entry in users} | pids_seen | {
+        int(path.read_text()) for path in run.glob("ready.*") if path.read_text().strip().isdigit()}
     for row in samples:
         for line in row["apps"]:
             pid, rest = line.split(", ", 1)
@@ -932,7 +1079,9 @@ def summarise(run, args, procs, t_go):
                 "join_every": args.join_every, "lifetime": args.lifetime, "phase": args.phase,
                 "join_jitter": args.join_jitter, "join_seed": args.join_seed,
                 "policy": args.policy, "heavy_period": args.heavy_period, "split": args.split, "sm_share": args.sm_share,
-                "weights": args.weights} if args.batch else {}),
+                "weights": args.weights, "fault_at": args.fault_at, "fault_rank": args.fault_rank,
+                "recovery": args.recovery} if args.batch else {}),
+            **({"fault": fault_summary(run, users, resume, samples)} if fault_at else {}),
             "slo": args.slo, "expected": max(expected_of), "rejected": sum(entry["rejected"] for entry in users),
             **({"plan": [{"depth_model": name, "period": period} for name, period in plan]} if getattr(args, "plan", None) else {}),
             "all_meet_slo": all(entry["meets_slo"] for entry in users if not entry["rejected"]),
@@ -950,6 +1099,16 @@ def sweep(args):
     run = Path(args.run_dir).resolve()
     if run.exists():
         sys.exit(f"{run} exists; every run gets a fresh directory")
+    load_max, load_wait = float(os.environ.get("LOAD_MAX", 8)), float(os.environ.get("LOAD_WAIT_S", 3600))
+    waited = time.time()
+    while os.getloadavg()[0] >= load_max:  # G21's first attempt ran slow under other jobs' CPU load
+        if time.time() - waited > load_wait:
+            sys.exit(f"the 1-minute load average stayed at or above LOAD_MAX={load_max} for LOAD_WAIT_S={load_wait:.0f} s:"
+                     " not measuring")
+        print(f"1-minute load average {os.getloadavg()[0]:.1f}, waiting for it to fall below {load_max} "
+              f"({time.time() - waited:.0f} of {load_wait:.0f} s)", file=sys.stderr, flush=True)
+        time.sleep(10)
+    loadavg = {"pre": Path("/proc/loadavg").read_text().strip()}
     busy = smi("--query-compute-apps=pid,process_name,used_memory")
     if busy:
         sys.exit(f"GPU not free, refusing to measure:\n{busy}")
@@ -988,20 +1147,21 @@ def sweep(args):
                     "--phase" if args.phase else "--no-phase", "--join-jitter", args.join_jitter,
                     "--join-seed", args.join_seed] if args.elastic else []),
                  "--policy", args.policy, "--heavy-period", args.heavy_period, "--split", args.split,
-                 *(["--weights", args.weights] if args.weights else [])]
+                 *(["--weights", args.weights] if args.weights else []),
+                 "--fault-at", args.fault_at, "--fault-rank", args.fault_rank, "--recovery", args.recovery]
     workers = args.servers if args.batch else args.n  # G26: --servers server processes, or a process per user
     containers = [f"capacity-{os.getpid()}-{rank}" for rank in range(workers)] if args.model == "streamsplat" else []
 
     shares = [int(share) for share in args.sm_share.split(",")] if args.sm_share else []
 
-    def launcher(rank):
+    def launcher(rank, name=None):
         if args.model == "anysplat":
             return [str(ENV_PY)]
         # one container per user; the same absolute paths inside, so nothing is translated
         mounts = [f"{REPO}:{REPO}:ro", f"{STREAMSPLAT}:{STREAMSPLAT}:ro", f"{TORCH_HUB}:/torch_home:ro",
                   f"{Path(args.video).resolve()}:{Path(args.video).resolve()}:ro", f"{run}:{run}",
                   *([f"{pipe}:{pipe}"] if pipe else [])]
-        return ["docker", "run", "--rm", "--name", containers[rank], "--gpus", "all", "--network", "none",
+        return ["docker", "run", "--rm", "--name", name or containers[rank], *DOCKER_GPUS, "--network", "none",
                 "--pid=host", "--ipc=host", "--user", f"{os.getuid()}:{os.getgid()}",
                 "-e", "HOME=/tmp", "-e", "TORCH_HOME=/torch_home", "-e", f"USER={os.environ.get('USER', 'user')}",
                 "-e", "CUDA_MPS_PIPE_DIRECTORY", "-e", "CUDA_MPS_LOG_DIRECTORY",
@@ -1010,11 +1170,24 @@ def sweep(args):
                 *[part for mount in mounts for part in ("-v", mount)], STREAMSPLAT_IMAGE, "python",
                 *(["-O"] if args.nosync else [])]  # -O drops the static head's isnan asserts, each a host wait
 
+    def start(index, role, log):  # a server process; G44's standby and restart get container names of their own
+        name = containers[index] if role == "primary" else f"capacity-{os.getpid()}-{role}"
+        if role != "primary":
+            containers.append(name)
+        return subprocess.Popen([*launcher(index, name), __file__, "server", "--out", str(run), *map(str, forwarded),
+                                 "--server-index", str(index), "--role", role], env=env,
+                                stdout=open(run / log, "w"), stderr=subprocess.STDOUT)
+
+    def hand_over(at):  # G44: the standby's signal, written whole by rename; at None tells it to exit
+        Path(run, "takeover.tmp").write_text(json.dumps({"at": at}))
+        Path(run, "takeover.tmp").replace(Path(run, "takeover"))
+
+    standby = replacement = None
     if args.batch:  # --servers servers (default one); server i writes user{rank}.jsonl of rank % servers == i, and ready.i
-        procs = [subprocess.Popen([*launcher(index), __file__, "server", "--out", str(run), *map(str, forwarded),
-                                   "--server-index", str(index)], env=env,
-                                  stdout=open(run / ("server.log" if args.servers == 1 else f"server{index}.log"), "w"),
-                                  stderr=subprocess.STDOUT) for index in range(args.servers)]
+        procs = [start(index, "primary", "server.log" if args.servers == 1 else f"server{index}.log")
+                 for index in range(args.servers)]
+        if args.recovery == "standby":  # G44: the standby sets up and warms up beside the primary
+            standby = start(0, "standby", "standby.log")
     else:
         procs = [subprocess.Popen([*launcher(rank), __file__, "user", "--rank", str(rank), "--out", str(run / f"user{rank}.jsonl"),
                                    *map(str, forwarded)], env=env, stdout=open(run / f"user{rank}.log", "w"),
@@ -1024,18 +1197,39 @@ def sweep(args):
     ready_seconds = 1800 if args.model == "streamsplat" else 900  # every streamsplat user compiles its own model
     try:
         deadline = time.time() + ready_seconds
-        while not all(Path(run, f"ready.{rank}").exists() or proc.poll() is not None for rank, proc in enumerate(procs)):
+        while not (all(Path(run, f"ready.{rank}").exists() or proc.poll() is not None for rank, proc in enumerate(procs))
+                   and (standby is None or Path(run, "ready.standby").exists() or standby.poll() is not None)):
             if time.time() > deadline:
                 raise SystemExit(f"users never got ready within {ready_seconds} s")
             time.sleep(0.2)
         t_go = time.time() + 1.0
         Path(run, "go").write_text(repr(t_go))
-        for proc in procs:
-            proc.wait()
+        loadavg["go"] = Path("/proc/loadavg").read_text().strip()
+        if args.recovery == "none":
+            for proc in procs:
+                proc.wait()
+        else:  # G44: watch the primary; once it dies, start a restart or hand over to the standby
+            primary = procs[0]
+            while primary.poll() is None:  # detection is the docker client's exit, not a heartbeat timeout
+                time.sleep(0.01)
+            record = {"detect": time.time(), "primary_rc": primary.returncode}
+            if primary.returncode != 0 and args.recovery == "cold":
+                record["launch"] = time.time()
+                replacement = start(0, "restart", "restart.log")
+            elif primary.returncode != 0:
+                record["takeover"] = time.time()
+                hand_over(record["takeover"])
+                replacement = standby
+            elif standby:  # the primary ended without a fault: the standby exits
+                hand_over(None)
+            (run / "fault.json").write_text(json.dumps(record))
+            for proc in (replacement, standby):
+                if proc:
+                    proc.wait()
     finally:
         for name in containers:  # killing a docker client leaves its container running
             subprocess.run(["docker", "kill", name], capture_output=True)
-        for proc in procs:
+        for proc in [*procs, *(proc for proc in (standby, replacement) if proc)]:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait()
@@ -1044,7 +1238,9 @@ def sweep(args):
         if args.mps:
             subprocess.run(["nvidia-cuda-mps-control"], input="quit\n", text=True, env=env)
             shutil.rmtree(pipe, ignore_errors=True)
-    summary = summarise(run, args, procs, t_go)
+    # G44: a user's exit code is that of the last process that served it
+    summary = {**summarise(run, args, [replacement] if replacement else procs, t_go),
+               "loadavg": {**loadavg, "end": Path("/proc/loadavg").read_text().strip()}}
     (run / "summary.json").write_text(json.dumps(summary, indent=1))
     for entry in summary["users"]:
         print(f"user{entry['rank']} rc={entry['rc']} oom={entry['oom']} upd={entry['updates']}/{entry['expected']} "
@@ -1055,13 +1251,15 @@ def sweep(args):
     if summary["foreign_procs"]:
         print(f"CONTAMINATED, other processes used the GPU: {summary['foreign_procs']}")
     if args.dry_run:  # the smallest check that fails if the harness breaks
-        assert all(entry["rc"] == 0 and entry["updates"] == 3 and entry["lat_p95"] is not None
+        assert all(entry["rc"] == 0 and entry["lat_p95"] is not None  # G44: outage drops count with the updates
+                   and entry["updates"] + (entry["outage_drops"] if args.fault_at else 0) == 3
                    for entry in summary["users"]), summary["users"]
         assert summary["proc_vram_mib_max"] and summary["gpu_util_mean"] is not None and not summary["foreign_procs"], summary
         print("dry run OK")
 
 
-def main():
+def build_parser():
+    """The command line; G44's probe parses its servers' arguments with it, so they carry every default."""
     parser = argparse.ArgumentParser()
     parser.add_argument("mode", choices=["user", "server", "sweep"])
     parser.add_argument("--model", choices=["anysplat", "streamsplat"], default="anysplat")
@@ -1140,6 +1338,20 @@ def main():
     parser.add_argument("--rank", type=int, default=0)
     parser.add_argument("--out")
     parser.add_argument("--barrier")
+    parser.add_argument("--fault-at", type=float, default=0.0,
+                        help="with --batch: the server raises at --fault-rank's first update released this many s after "
+                             "go, as a bug or an undecodable keyframe would (G44); 0 = no fault")
+    parser.add_argument("--fault-rank", type=int, default=0, help="with --fault-at: the user whose update raises")
+    parser.add_argument("--recovery", choices=["none", "cold", "standby"], default="none",
+                        help="with --fault-at (G44): none; cold = start a new server once the first has died; "
+                             "standby = a second server, set up and warmed up from the start, takes over")
+    parser.add_argument("--role", choices=["primary", "standby", "restart"], default="primary",
+                        help="server only, set by sweep --recovery (G44)")
+    return parser
+
+
+def main():
+    parser = build_parser()
     args = parser.parse_args()
     if args.period == 0 and not args.max_updates:
         parser.error("--period 0 needs --max-updates")
@@ -1184,12 +1396,23 @@ def main():
                               and all(share.isdigit() and 1 <= int(share) <= 100 for share in args.sm_share.split(","))):
         parser.error("--sm-share needs --mps, --batch and one percentage (1-100) per server")
     if args.weights and not (args.policy == "wfq" and len(args.weights.split(",")) == args.n
-                             and all(float(weight) > 0 for weight in args.weights.split(","))):
-        parser.error("--weights needs --policy wfq and one positive weight per user")
+                             and all(weight_ok(weight) for weight in args.weights.split(","))):
+        parser.error("--weights needs --policy wfq and one weight in [0.1, 100] per user")
     if args.heavy_period and args.plan:
         parser.error("--heavy-period does not work with --plan")
     if args.heavy_period and (args.admission or args.latest_wins):
         parser.error("--heavy-period does not work with --admission or --latest-wins yet")
+    if args.fault_at < 0:
+        parser.error("--fault-at must be positive, or 0 for no fault")
+    if args.recovery != "none" and not args.fault_at:
+        parser.error("--recovery needs --fault-at")
+    if args.fault_at and not (args.batch and args.servers == 1 and args.period > 0 and not args.elastic and not args.admission
+                              and not args.plan and args.stream == "off" and args.upload == "orig"
+                              and args.split == "mod" and not args.sm_share):
+        parser.error("--fault-at needs --batch, --servers 1 and --period > 0, and none of --elastic, --admission, "
+                     "--plan, --stream, --upload, --split or --sm-share")
+    if args.fault_at and not 0 <= args.fault_rank < (2 if args.dry_run else args.n):
+        parser.error("--fault-rank must be one of the --n users")
     {"user": user, "server": serve_elastic if args.elastic else serve, "sweep": sweep}[args.mode](args)
 
 
