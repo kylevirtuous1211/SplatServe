@@ -11,6 +11,24 @@
 
 Demo video (VIDEO_LENGTH): VIDEO_URL
 
+## Four models on one GPU
+
+One RTX 6000 Ada; every user sends one keyframe per second and needs a result for every keyframe within 1 s at p95.
+
+| Model | Per-user state | Users | + novelty gate | + partial update |
+|---|---|---|---|---|
+| StreamSplat | previous keyframe's features, 25.5 MB | 20¹ | 30 pass | n/a |
+| CUT3R | fixed recurrent state, 3.9 MB | 24 | fails at 48 | not run |
+| StreamVGGT | 10-frame KV cache, 771 MB | 11 | 22 pass | n/a |
+| S2Tok | whole-scene tokens, 26.7 MB when full | 5 | 20 pass² | at least 13 |
+
+*Users*: the most users one GPU serves within the SLO.
+*+ novelty gate*: the users that pass when every other upload repeats the one before (a simulated held phone); without the gate, every model fails at these counts.
+*+ partial update*: only S2Tok's state grows, so only S2Tok needs it (n/a); CUT3R's would add at most 3 users by estimate, so it was not run.
+¹ Measured on a second RTX 6000 Ada under an earlier driver (see below).
+² With the partial update.
+Sources: users G34, G64, G63, G48; state G39, G64, G63, G47; gate G61, G63, G64; partial update G56, G65.
+
 Many users stream live video to one server.
 One GPU runs a feed-forward 3D Gaussian Splatting (3DGS) model for every user, rebuilds each user's scene from its keyframes and streams it back to that user's browser.
 To our knowledge, no published system serves many users of a feed-forward 3DGS model from one GPU.
@@ -65,15 +83,6 @@ As the memory grows toward its cap of 4000 tokens, an update slows from 64 ms to
 The partial update runs only 1000 scene tokens, picked at random, through the model each keyframe: an update takes 71 ms and one GPU serves at least 13 users with full memories on stump, the top of the grid that was run (G56).
 Offline at 252x252, its median quality over 7 Mip-NeRF 360 scenes is unchanged, +0.08 dB of Final PSNR against updating every scene token (worst -0.68 dB, bonsai; G55).
 How the 1000 are picked matters: they lose a median 0.30 dB when picked by attention, 1.95 dB in round robin and 2.07 dB when the newest are picked (G55, G60); why random wins is still open (G66).
-
-## Four models on one GPU
-
-| Model | Per-user state and size | Users at one keyframe per second | LOG |
-|---|---|---|---|
-| StreamSplat | the previous keyframe's cached features, 25.5 MB | 20 (G34, earlier driver) | G39, G34 |
-| CUT3R | fixed recurrent state, 3.9 MB | 24 | G64 |
-| StreamVGGT | KV cache trimmed to 10 frames (frame 0 and the latest 9), 771 MB | 11 | G63 |
-| S2Tok | whole-scene token memory, up to 4000 tokens, 26.7 MB when full | 5, or at least 13 with the partial update | G47, G48, G56 |
 
 ## Run the demo
 
