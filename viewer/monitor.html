@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SplatServe Monitor</title>
+  <link rel="stylesheet" href="/src/ssu/ui.css" />
+  <style>
+    .view::before { content: "Waiting for a preview…"; }
+    .view.nopreview::before { content: "Preview off (the server does not forward results)"; }
+    #empty { color: var(--ink-3); padding: 48px; text-align: center; border-radius: 20px; box-shadow: var(--well); grid-column: 1 / -1; }
+    .row.lat { grid-template-columns: 62px 1fr 58px 58px 52px; }
+    .row.thr { grid-template-columns: 62px 1fr 64px 48px; }
+    .meter { height: 12px; border-radius: 6px; padding: 2px; box-shadow: var(--pressed); margin-top: 10px; }
+    .meter > div { height: 100%; border-radius: 4px; background: linear-gradient(90deg, var(--accent), var(--accent-deep)); }
+    .banner { display: none; margin: 0 28px 16px; padding: 10px 16px; border-radius: 14px; box-shadow: var(--pressed); color: var(--critical); font-weight: 600; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>SplatServe Monitor</h1>
+    <span class="sub">One GPU · many users</span>
+    <span class="spacer"></span>
+    <span class="chip" id="live"><span class="dot"></span><span id="live-text">Connecting</span></span>
+    <span class="chip" id="server-chip">–</span>
+    <span class="chip" id="clock">--:--:--</span>
+  </header>
+  <div class="banner" id="banner" role="alert"></div>
+  <main>
+    <section id="grid" aria-label="Users' reconstructions"><div id="empty">No users yet. Open user.html and connect, or start fake-server with --sim-users.</div></section>
+    <aside>
+      <div class="panel">
+        <div class="panel-head">
+          <span class="card-title">Server</span>
+          <span class="badge sim" id="fake-badge" style="display:none" title="Results are recordings replayed by fake-server.mjs">ⓘ Fake server</span>
+        </div>
+        <div class="card-body">
+          <div class="tiles">
+            <div class="tile">
+              <div class="label">Serving / rejected</div>
+              <div class="value"><span id="users">0</span><span class="unit">/ <span id="rejected">0</span></span></div>
+            </div>
+            <div class="tile">
+              <div class="label">GPU memory</div>
+              <div class="value"><span id="mem">–</span><span class="unit">MiB</span></div>
+              <div id="mem-spark"></div>
+            </div>
+          </div>
+          <div class="section-head"><span class="t">GPU load</span><span class="c">planned / actual, last 10 s</span></div>
+          <div class="kv">
+            <span>Planned</span><span id="load-plan">–</span>
+            <span>Actual</span><span id="load-real">–</span>
+          </div>
+          <div class="meter" aria-hidden="true"><div id="load-bar" style="width:0%"></div></div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><span class="card-title">End-to-end latency</span><span class="badge" style="color:var(--ink-2)">SLO p95 ≤ 1 s</span></div>
+        <div class="card-body">
+          <div class="rows" id="lat-rows">
+            <div class="row lat head"><span>User</span><span>Last 60</span><span class="num">p50</span><span class="num">p95</span><span class="num"></span></div>
+          </div>
+          <div class="foot">End to end: from keyframe release to the user first drawing its result (the server computes it from shown). Trend scale 0–500 ms.</div>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head"><span class="card-title">Results per second</span></div>
+        <div class="card-body">
+          <div class="rows" id="thr-rows">
+            <div class="row thr head"><span>User</span><span>Server compute</span><span class="num">Results/s</span><span class="num">drop</span></div>
+          </div>
+          <div class="foot">Compute scale 0–200 ms. Compare results/s with 1 / period: lower means the user is falling behind. Drop counts results discarded because the network could not send them.</div>
+        </div>
+      </div>
+    </aside>
+  </main>
+  <div id="tip"></div>
+  <script type="module" src="/src/ssu/monitor.ts"></script>
+</body>
+</html>

@@ -1,0 +1,4 @@
+[
+  {"id": 0, "img_name": "streamsplat-fixed-camera", "width": 512, "height": 288,
+   "position": [0, 0, 0], "rotation": [[1, 0, 0], [0, 1, 0], [0, 0, 1]], "fx": 256, "fy": 144}
+]
